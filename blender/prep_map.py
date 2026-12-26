@@ -10,6 +10,7 @@ import subprocess
 import sys
 import zipfile
 
+import geopandas
 import numpy as np
 import rasterio
 import requests
@@ -19,8 +20,11 @@ from rasterio.features import rasterize, shapes
 from rasterio.fill import fillnodata
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
-from scipy.ndimage import distance_transform_edt, gaussian_filter, label, uniform_filter, zoom
-from shapely.geometry import LineString, Polygon, shape
+from scipy.ndimage import (binary_closing, binary_opening, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
+                           minimum_filter, uniform_filter, zoom)
+from scipy.signal import fftconvolve
+from shapely import contains_xy
+from shapely.geometry import LineString, Polygon, box, shape
 from shapely.ops import polygonize, unary_union
 from PIL import Image
 
@@ -29,6 +33,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from cartoHD import sequential_buffer_tiff, smooth
 
 OSM_CREDIT = "Map data © OpenStreetMap contributors."
+BUILDINGS_CREDIT = "Some buildings: Microsoft (ODbL), via Overture Maps."
+# old releases are deleted after some weeks: take the newest from https://docs.overturemaps.org/release-calendar
+OVERTURE = "https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/2026-12-16.0/buildings.pmtiles"
 # cogs: national surface and terrain models, only the needed window is downloaded. OSM gives the buildings.
 # otherwise: classified point clouds, where buildings and vegetation come from the LiDAR like in CartoHD.
 SOURCES = {
@@ -49,21 +56,27 @@ SOURCES = {
 # bounds are xmin, ymin, xmax, ymax in whole metres, in the CRS of the source.
 # Only by the sea: water is the height (m) of its surface when the LiDAR was flown, and high_tide the ground
 # height below which land joined to it is tidal sand. Elsewhere water comes from OSM.
+# boats: draw boat-sized objects on the water, the sand and in the boatyards as boats. cars: same in the car parks.
+# Luxembourg has no cars to find: its surface model comes without them.
+# not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
     "conwy": dict(source="wales", title="Conwy", subtitle="Conwy County, Wales",
-                  bounds=(277650, 377050, 278750, 378050), water=-2.25, high_tide=3.5),
+                  bounds=(277650, 377050, 278750, 378050), water=-2.25, high_tide=3.5, boats=True, cars=True,
+                  not_boats=[(278385, 377530, 278450, 377560), (278550, 377560, 278580, 377585), (278660, 377530, 278685, 377550), (278335, 377565, 278350, 377580), (278190, 377315, 278210, 377335), (278515, 377295, 278530, 377325), (278395, 377390, 278415, 377405), (278170, 377770, 278190, 377785)]),
     "caernarfon": dict(source="wales", title="Caernarfon", subtitle="Gwynedd, Wales",
-                       bounds=(247300, 362200, 248400, 363200), water=-2.0, high_tide=2.5, basins=[
-        (3.5, [(247780, 363130), (247840, 363192), (247960, 363192), (247960, 363130), (247800, 362975), (247725, 363005), (247722, 363040)]),
+                       bounds=(247300, 362200, 248400, 363200), water=-2.0, high_tide=2.5, boats=True, cars=True,
+                       not_boats=[(247705, 362980, 247720, 363030), (247695, 362820, 247705, 362840), (247615, 362570, 247660, 362645), (247915, 362395, 247965, 362435), (247965, 362355, 248000, 362385), (248010, 362320, 248065, 362360), (248065, 362200, 248090, 362290)],
+                       boatyards=[[(247918, 362550), (247931, 362560), (247968, 362539), (247956, 362522)]], basins=[
+        (4.1, [(247780, 363130), (247840, 363192), (247960, 363192), (247960, 363130), (247800, 362975), (247725, 363005), (247722, 363040)]),
         (-1.5, [(247625, 362730), (247665, 362730), (247675, 362640), (247700, 362590), (247620, 362590)]),
         (0.6, [(247600, 362630), (247700, 362630), (247820, 362600), (247900, 362560), (248020, 362480), (248150, 362370),
                (248230, 362300), (248230, 362200), (248020, 362200), (248020, 362330), (247900, 362430),
                (247760, 362480), (247620, 362500)])]),
-    "cardiff": dict(source="wales", title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950)),
+    "cardiff": dict(source="wales", title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950), cars=True),
     "luxembourg": dict(source="luxembourg", title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550)),
     "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
-                 bounds=(2600700, 1199100, 2601800, 1200100)),
+                 bounds=(2600700, 1199100, 2601800, 1200100), cars=True),
     # Spanish tiles are named by their left and top edge in km: PNOA_<year>_<region>_306-4068_...
     "ronda": dict(source="spain", title="Ronda", subtitle="Andalucía, Spain",  # tiles 306-4068 and 306-4069
                   bounds=(306000, 4067600, 307000, 4068600)),
@@ -80,7 +93,10 @@ COLOURS = {
     "casing": "#a5977f", "primary": "#f6b758", "secondary": "#fbdc82", "minor": "#ffffff",
     "pedestrian": "#f3dccb", "path": "#c9ac7c", "rail": "#8d8781", "deck": "#d8d2c6",
     "contour": "#c08a4a", "vegetation": "#8dbb55", "building": "#ea6a45", "stone": "#cdb795",
+    "pontoon": "#b9ab94",
 }
+HULLS = ("#ffffff", "#2f5d8c", "#ffffff", "#c8443c", "#ffffff", "#2c8c8a", "#f2c14e", "#ffffff", "#1f3a5f")
+CARS = ("#fbfbfb", "#b9bec4", "#5b6068", "#fbfbfb", "#3f6ea5", "#33363b", "#c4453c", "#b9bec4", "#e8e4da")
 # OSM land cover: colour of the ground for each tag. Large areas are painted first, so small ones stay visible.
 LAND = {
     "landuse": {
@@ -209,9 +225,9 @@ def read_osm(bounds, out, crs):
     path = os.path.join(out, "osm_landcover.json")
     if not os.path.exists(path):
         w, s, e, n = Transformer.from_crs(crs, 4326, always_xy=True).transform_bounds(*bounds)
-        box = f"({s},{w},{n},{e})"
+        extent = f"({s},{w},{n},{e})"
         keys = ["building", "highway", "railway", "man_made", "historic", "natural", "barrier", "leisure", "landuse", "amenity"]
-        query = "[out:json][timeout:50];(" + "".join(f'way["{k}"]{box};relation["{k}"]{box};' for k in keys) + ");out geom;"
+        query = "[out:json][timeout:50];(" + "".join(f'way["{k}"]{extent};relation["{k}"]{extent};' for k in keys) + ");out geom;"
         r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=90,
                           headers={"User-Agent": "lidar-map-script/1.0"})
         r.raise_for_status()
@@ -243,6 +259,36 @@ def read_osm(bounds, out, crs):
     return features
 
 
+def read_other_buildings(bounds, out, crs):
+    """Outlines from Overture that are not in OSM, mostly found by Microsoft on aerial images."""
+    path = os.path.join(out, "other_buildings.gpkg")
+    if not os.path.exists(path):
+        area = Transformer.from_crs(crs, 3857, always_xy=True).transform_bounds(*bounds)
+        found = geopandas.read_file("/vsicurl/" + OVERTURE, layer="building", bbox=area)
+        found = found[found["@geometry_source"] != "OpenStreetMap"][["geometry"]].to_crs(crs)
+        found.to_file(path)
+    return [g.buffer(0) for g in geopandas.read_file(path).geometry]
+
+
+def find_roofs(dsm, height, where, transform):
+    """Houses missing from every map: flat planes in the LiDAR, where tree crowns are rough. For 1 m data."""
+    y, x = np.mgrid[-1:2, -1:2] / 6
+    z = dsm.astype("float64") - dsm.mean()
+    sx, sy = correlate(z, x), correlate(z, y)
+    # distance to the best plane through each 3x3 window, then the best window that holds each pixel
+    residual = np.sqrt(np.maximum(uniform_filter(z ** 2, 3) - uniform_filter(z, 3) ** 2 - (sx ** 2 + sy ** 2) * 2 / 3, 0))
+    tall = where & (height > 2.5) & (height < 16)
+    roof = binary_opening((minimum_filter(residual, 3) < 0.12) & (np.hypot(sx, sy) < 1.6) & tall, np.ones((3, 3)))
+    roof = binary_opening(binary_closing(roof, np.ones((3, 3))) & tall, np.ones((4, 4))).astype("uint8")
+    found = []
+    for g, _ in shapes(roof, roof == 1, transform=transform):
+        g = shape(g)
+        if g.area >= 40:
+            box_ = g.minimum_rotated_rectangle
+            found.append((box_ if g.area > 0.65 * box_.area else g.simplify(1.2)).buffer(0.5, join_style="mitre"))
+    return found
+
+
 def upsample(a, f):
     """Bilinear, keeping pixel areas aligned."""
     return zoom(a.astype("float32"), f, order=1, mode="nearest", grid_mode=True)
@@ -252,6 +298,115 @@ def flat_top(z, valid, f):
     """Give every pixel the height of the nearest valid one, so walls can be cut cleanly at a footprint."""
     i, j = distance_transform_edt(~valid, return_distances=False, return_indices=True)
     return upsample(z[i, j], f)
+
+
+def boat_parts(middle, axis, length, width, mast, hull_colour):
+    """A boat seen from above, as (shape, colour, height above the water), in drawing order. First the hull."""
+    side = np.array([-axis[1], axis[0]])
+    outline = np.array([(-0.5, -0.36), (-0.5, 0.36), (-0.35, 0.45), (-0.15, 0.5), (0.05, 0.48), (0.22, 0.39), (0.37, 0.23),
+                        (0.47, 0.07), (0.5, 0), (0.47, -0.07), (0.37, -0.23), (0.22, -0.39), (0.05, -0.48), (-0.15, -0.5),
+                        (-0.35, -0.45)])
+    hull = Polygon(middle + outline[:, :1] * length * axis + outline[:, 1:] * width * side)
+
+    def block(start, end, breadth):  # along the boat, from -0.5 at the stern to 0.5 at the bow
+        return rectangle(middle + axis * length * (start + end) / 2, axis, length * (end - start), width * breadth)
+    parts = [(hull, hull_colour, 0.9)]
+    if length < 6:  # open dinghy
+        return parts + [(hull.buffer(-0.25), "#b99a72", 0.5), (block(-0.12, 0.0, 0.8), "#e9dcc3", 0.8)]
+    parts += [(hull.buffer(-0.18), "#f6f3ec", 1.0), (block(-0.44, -0.2, 0.62), "#c2a27a", 0.7)]  # deck, cockpit
+    parts += [(block(-0.18, 0.2, 0.6), "#46525c", 1.5), (block(-0.16, 0.12, 0.48), "#ffffff", 1.7)]  # windows, cabin roof
+    if mast:
+        parts.append((block(-0.38, 0.1, 0.12), "#34557d", 2.2))  # sail cover on the boom
+    return parts
+
+
+def rectangle(middle, axis, length, width):
+    side = np.array([-axis[1], axis[0]])
+    return Polygon([middle + i * length / 2 * axis + j * width / 2 * side for i, j in ((-1, -1), (-1, 1), (1, 1), (1, -1))])
+
+
+def pack(area, height, where, bounds, cell, length, width, low, high, favoured=None):
+    """Fit vehicle-sized rectangles, best match first, to what stands between low and high m tall: (middle, axis) of each.
+    Works for rows parked so close that the LiDAR merges them."""
+    k = round(2 * cell)  # work at 0.5 m
+    x0, y0, x1, y1 = area.bounds
+    c0, c1 = (int(np.clip((x - bounds[0]) / cell + d, 0, height.shape[1])) for x, d in ((x0, -6), (x1, 6)))
+    r0, r1 = (int(np.clip((bounds[3] - y) / cell + d, 0, height.shape[0])) for y, d in ((y1, -6), (y0, 6)))
+    h = height[r0:r1, c0:c1]
+    inside = (h > low) & (h < high) & where[r0:r1, c0:c1]
+    v = np.kron(inside, np.ones((k, k))) if k > 1 else inside.astype(float)
+    yy, xx = np.mgrid[:v.shape[0], :v.shape[1]]
+    v[~contains_xy(area.buffer(1), bounds[0] + c0 * cell + (xx + 0.5) / 2, bounds[3] - r0 * cell - (yy + 0.5) / 2)] = 0
+    axes = [np.array([np.cos(a), np.sin(a)]) for a in np.radians(np.arange(0, 180, 10))]
+    r = int(length) + 1
+    ky, kx = np.mgrid[-r:r + 1, -r:r + 1] / 2
+    kernels = []
+    for ax in axes:
+        m = (np.abs(kx * ax[0] - ky * ax[1]) <= length / 2) & (np.abs(kx * ax[1] + ky * ax[0]) <= width / 2)
+        kernels.append(m[::-1, ::-1] / m.sum())
+    found, chosen = [], []
+
+    def place_one(i, row, col):
+        dx, dy = (xx - col) / 2, (row - yy) / 2
+        ax = axes[i]
+        chosen.append(i % 9)
+        v[(np.abs(dx * ax[0] + dy * ax[1]) <= length / 2 + 0.2) & (np.abs(dy * ax[0] - dx * ax[1]) <= width / 2 + 0.2)] = -1
+        found.append((np.array([bounds[0] + c0 * cell + (col + 0.5) / 2, bounds[3] - r0 * cell - (row + 0.5) / 2]), ax))
+
+    while (v > 0).sum() > length * width:
+        score = np.stack([fftconvolve(v, m, mode="same") * (1.12 if j % 9 == favoured else 1) for j, m in enumerate(kernels)])
+        if score.max() < 0.62:
+            break
+        while score.max() >= 0.62:  # all that are too far apart to overlap, before matching again
+            i, row, col = np.unravel_index(score.argmax(), score.shape)
+            place_one(i, row, col)
+            score[:, max(0, row - 3 * r):row + 3 * r, max(0, col - 3 * r):col + 3 * r] = 0
+    if favoured is None and len(found) > 3:  # again, preferring the most common direction and its right angle
+        return pack(area, height, where, bounds, cell, length, width, low, high, np.bincount(chosen).argmax())
+    return found
+
+
+def find_boats(height, where, bounds, cell):
+    """Boat-sized objects as (middle, axis, length, width, has a mast), measured on the LiDAR."""
+    low = np.minimum(height, 3)  # masts
+    # the opening removes everything narrower than 7 m, what is left is wide: ramps between sparse echoes on water
+    core = where & (low - grey_opening(low, round(7 / cell)) > 0.8)
+    lab, count = label(binary_opening(core, np.ones((2, 2))))
+    boats = []
+    for i in range(1, count + 1):
+        rows, cols = np.nonzero(lab == i)
+        if len(rows) * cell ** 2 < 6:
+            continue
+        xy = np.c_[bounds[0] + (cols + 0.5) * cell, bounds[3] - (rows + 0.5) * cell]
+        axis = np.linalg.eigh(np.cov((xy - xy.mean(0)).T))[1][:, 1]
+        axis = axis * (1 if axis[1] > 0 else -1)  # the LiDAR cannot tell bow from stern: all point north
+        side = np.array([-axis[1], axis[0]])
+        along, across = xy @ axis, xy @ side
+        length = min(np.ptp(along) + cell, 20)
+        if length < 4:
+            continue
+        width = np.clip(np.ptp(across) + cell, length * 0.28, length * 0.38)
+        middle = axis * (along.max() + along.min()) / 2 + side * (across.max() + across.min()) / 2
+        # walls and quay edges are thin lines, not filled shapes
+        if len(rows) * cell ** 2 > 0.4 * length * width:
+            boats.append((middle, axis, length, width, height[lab == i].max() > 6))
+    return boats
+
+
+def find_pontoon(line, height, bounds, cell):
+    """Floating pontoons swing with the tide: move each end of the OSM line to where the LiDAR sees a 0.6 m high strip."""
+    steps = np.linspace(0, 1, 60)[:, None]
+    a, b = np.array(line.coords[0]), np.array(line.coords[-1])
+    moves = [np.array((x, y)) for x in range(-10, 11, 2) for y in range(-10, 11, 2)]
+
+    def misfit(p, q):
+        xy = p + (q - p) * steps
+        cols = np.clip(((xy[:, 0] - bounds[0]) / cell).astype(int), 0, height.shape[1] - 1)
+        rows = np.clip(((bounds[3] - xy[:, 1]) / cell).astype(int), 0, height.shape[0] - 1)
+        return np.minimum(np.abs(height[rows, cols] - 0.6), 0.6).mean()
+    score, _, p, q = min((misfit(a + m, b + k) + 0.004 * np.hypot(*(m - k)), i, a + m, b + k)
+                         for i, (m, k) in enumerate((m, k) for m in moves for k in moves))
+    return LineString([p, q]).buffer(1.1, cap_style="flat") if score < 0.35 else None
 
 
 def main():
@@ -281,6 +436,21 @@ def main():
         return rasterize(geoms, out_shape=coarse_shape if coarse else fine_shape,
                          transform=coarse_tf if coarse else fine_tf).astype(bool)
 
+    def stamp(g, fine=1):
+        """Window and mask of one small shape: much faster than burning it on the whole map.
+        With fine > 1, the share of each pixel it covers, for smooth edges."""
+        x0, y0, x1, y1 = g.bounds
+        rows = slice(max(0, int((bounds[3] - y1) * PX) - 1), max(0, int((bounds[3] - y0) * PX) + 2))
+        cols = slice(max(0, int((x0 - bounds[0]) * PX) - 1), max(0, int((x1 - bounds[0]) * PX) + 2))
+        shape_ = np.empty(fine_shape, "bool")[rows, cols].shape
+        if not min(shape_) or g.is_empty:
+            return (rows, cols), np.zeros(shape_, bool)
+        window = from_origin(bounds[0] + cols.start / PX, bounds[3] - rows.start / PX, 1 / PX / fine, 1 / PX / fine)
+        m = rasterize([g], out_shape=(shape_[0] * fine, shape_[1] * fine), transform=window)
+        if fine == 1:
+            return (rows, cols), m.astype(bool)
+        return (rows, cols), m.reshape(shape_[0], fine, shape_[1], fine).mean((1, 3))
+
     def is_stone(t):
         return (t.get("building") == "castle" or t.get("wall") == "castle_wall" or t.get("barrier") == "city_wall"
                 or t.get("historic") == "city_gate" or t.get("tower:type") == "defensive")
@@ -296,6 +466,26 @@ def main():
         mask = read(clean)
         outlines = [shape(g).simplify(0.7).buffer(0) for g, _ in shapes(mask, mask == 1, transform=coarse_tf)]
         buildings = [g.difference(unary_union([c for c in stone if c.intersects(g)])) for g in outlines if g.area > 8]
+    else:
+        mapped = unary_union(buildings + stone)
+        extra = [g for g in read_other_buildings(bounds, out, source["crs"]) if g.intersection(mapped).area < 0.1 * g.area]
+        streets = unary_union([g.buffer(ROADS[t["highway"]][1] / 2) for t, g in osm
+                               if t.get("highway") in ROADS and not g.area and t.get("tunnel", "no") == "no"])
+
+        def off_road(g):
+            return g.intersection(streets).area < 0.2 * g.area
+        extra = list(filter(off_road, extra))
+        buildings += extra
+        if n == 1:
+            tried = burn([g.buffer(1.5) for g in buildings] + [g.buffer(5) for g in stone]
+                         + [g for t, g in osm if g.area and (land_colour(t) in ("wood", "grass", "pitch", "court") or t.get("natural") == "water"
+                                                       or t.get("man_made") == "bridge")]
+                         + [g.buffer(4) for t, g in osm if t.get("bridge", "no") != "no"]
+                         + [Polygon(o).buffer(3) for o in place.get("boatyards", [])], coarse=True)
+            roofs = find_roofs(dsm, dsm - dtm, ~tried & (dtm > (high_tide or -99)), coarse_tf)
+            roofs = list(filter(off_road, roofs))
+            buildings += roofs
+            print(len(extra), "buildings from Overture,", len(roofs), "from the LiDAR")
     decks = [g for t, g in osm if t.get("man_made") == "bridge" and g.area]
     decks += [g.buffer((ROADS.get(t.get("highway"), (None, 3))[1] / 2 + CASING), cap_style="flat") for t, g in osm
               if t.get("bridge", "no") != "no" and not g.area]
@@ -328,19 +518,52 @@ def main():
     else:
         # smooth tall surfaces are ramps, unmapped roofs or boats, not trees
         rough = uniform_filter(np.abs(dsm - uniform_filter(dsm, 2 * n + 1)), 4 * n + 1) > 0.25
-        green = (height > 1.5) & rough & ~burn([g.buffer(1.5) for g in stone + buildings + decks], coarse=True) & ~tidal
+        green = (height > 1.5) & rough & ~burn([g.buffer(3.5) for g in stone]
+            + [g.buffer(1.5) for g in buildings + decks], coarse=True)
+        green &= ~tidal | ((dtm > high_tide - 1) & (height > 4) if tidal.any() else False)  # trees over the shore
+    boats, pontoons, cars = [], [], []
+    basins = burn([Polygon(o) for _, o in place.get("basins", [])], coarse=True)
+    solid = burn([g.buffer(1) for g in stone + buildings + decks], coarse=True)
+    if place.get("boats"):
+        piers = [(t, g) for t, g in osm if t.get("man_made") in ("pier", "breakwater")]
+        fixed = burn([g.buffer(2) for t, g in piers if t.get("floating") != "yes" and not g.area]
+                     + [g.buffer(3) for g in stone + buildings] + [g.buffer(12) for g in decks]
+                     + [g.buffer(2) for t, g in osm if t.get("highway") in ROADS and not g.area], coarse=True)
+        fixed |= burn([box(*b) for b in place.get("not_boats", [])], coarse=True)
+        boats = find_boats(height, (tidal | basins) & (dtm < high_tide) & ~fixed & ~green, bounds, cell)
+        for outline in place.get("boatyards", []):
+            boats += [(m, a, 8.5, 2.9, False) for m, a in pack(Polygon(outline), height, ~solid, bounds, cell, 8.5, 2.9, 1.2, 9)]
+            green &= ~burn([Polygon(outline).buffer(2)], coarse=True)
+        boats = [boat_parts(*b, HULLS[i % len(HULLS)]) for i, b in enumerate(boats)]
+        pontoons = [find_pontoon(g, height, bounds, cell) for t, g in piers if t.get("floating") == "yes" and not g.area]
+        pontoons = [g for g in pontoons if g]
+        assert boats, "no boats found"
+    if place.get("cars"):
+        parks = [g for t, g in osm if t.get("amenity") == "parking" and "building" not in t and g.area]
+        m_parks = burn(parks, coarse=True)
+        green &= ~m_parks | (height > 3)  # vans
+        dry = ~((tidal | basins) & (dtm < 3.5 if basins.any() else tidal))
+        for g in parks:
+            cars += pack(g, height, dry & ~solid & ~green, bounds, cell, 4.4, 1.9, 0.7, 3)
+        assert cars, "no cars found"
+    print(len(boats), "boats,", len(pontoons), "pontoons,", len(cars), "cars")
     green &= ~burn(pitches, coarse=True)  # goalposts and floodlight rigs, not trees
     raw, clean = os.path.join(out, "vegetation_raw.tif"), os.path.join(out, "vegetation.tif")
     write(raw, green.astype("uint8"), bounds, cell, nodata=0)
     sequential_buffer_tiff(raw, clean, [-n, n])
     vegetation = upsample(read(clean) == 1, f) > 0.5
 
-    m_building, m_stone, m_deck = burn(buildings), burn(stone), burn(decks)
+    m_building, m_deck = burn(buildings), burn(decks)
+    # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
+    walls = burn([g.buffer(3.5) for g in stone], coarse=True) & (height > 2.5)
+    m_stone = burn(stone) | ((upsample(walls, f) > 0.5) & ~vegetation & ~m_building & ~m_deck)
 
     # height: LiDAR surface, with walls cut vertically at the footprints
     z = upsample(dsm, f)
     ground = upsample(dtm, f)
-    skirt = burn([g.buffer(1.5) for g in stone + buildings]) & ~vegetation & ~m_deck
+    skirt = burn([g.buffer(1.5) for g in stone + buildings])
+    skirt |= burn([g.buffer(3.5) for g in stone + buildings]) & (upsample(height, f) > 1)  # what sticks out of the outlines
+    skirt &= ~vegetation & ~m_deck
     z[skirt] = ground[skirt]
     m_roads = burn(all_roads)
     parked = m_roads & ~vegetation & ~m_deck & (upsample(height, f) < 3)  # clear cars and signs off the roads
@@ -348,7 +571,7 @@ def main():
     m_pitch = burn(pitches)
     z[m_pitch] = ground[m_pitch]
     for mask, geoms in ((m_deck, decks), (m_building, buildings), (m_stone, stone)):
-        z[mask] = flat_top(dsm, burn(geoms, coarse=True) & (height > 2), f)[mask]
+        z[mask] = flat_top(dsm, (burn(geoms, coarse=True) & (height > 2)) | (walls if geoms is stone else False), f)[mask]
     z_tidal = upsample(tidal, f) > 0.5
     water = np.zeros(fine_shape, bool)
     if water_level is not None:
@@ -357,13 +580,40 @@ def main():
     lakes = burn(lakes) & ~z_tidal
     for level, outline in place.get("basins", []):
         lakes |= burn([Polygon(outline)]) & (ground < level)
-    lakes &= ~m_deck & ~water
+    lakes &= ~m_deck & ~m_building & ~water
     if lakes.any():
         # LiDAR gets few echoes from water and leaves bumps: smooth it along the river
         weight = gaussian_filter(lakes.astype("float32"), 20 * PX, truncate=2)
         z[lakes] = (gaussian_filter(np.where(lakes, ground, 0), 20 * PX, truncate=2) / np.maximum(weight, 1e-6))[lakes]
         water |= lakes
     vegetation &= ~water
+    if boats:
+        hulls = [parts[0][0] for parts in boats]
+        # the terrain model has bumps under what floats, which would be drawn as sandbanks
+        if water_level is not None:
+            afloat = unary_union([g.buffer(6) for g in pontoons + hulls]).buffer(25).buffer(-25)
+            sea = burn([afloat]) & z_tidal & (ground < water_level + 1.2) & ~m_deck & ~water
+            water |= sea
+            z[sea] = water_level
+        vegetation &= ~burn(hulls)
+        floor = np.where(water, z, ground)
+        around = burn([h.buffer(5) for h in hulls]) & (z_tidal | water) & ~m_deck & ~m_stone & ~m_building & ~vegetation
+        z[around] = floor[around]
+        m_pontoon = burn(pontoons) | (burn([g for t, g in piers if g.area]) & lakes)
+        z[m_pontoon] = floor[m_pontoon] + 0.5
+        for parts in boats:
+            at, m = stamp(parts[0][0])
+            level = np.median(floor[at][m]) if m.any() else 0
+            for g, _, h in parts:
+                at, m = stamp(g)
+                z[at][m] = level + h
+    car_parts = [[rectangle(m, a, 4.4, 1.9), rectangle(m - 0.2 * a, a, 2.7, 1.7), rectangle(m - 0.3 * a, a, 1.5, 1.5)] for m, a in cars]
+    if cars:
+        cleared = burn(parks) & ~vegetation & ~m_building & ~m_stone & ~m_deck & (upsample(height, f) < 3)
+        z[cleared] = ground[cleared]
+        for i, h in enumerate((0.9, 1.4, 1.5)):  # body, windows, roof
+            m = burn([p[i] for p in car_parts])
+            z[m] = ground[m] + h
 
     # contours: constant line width, from CartoHD's smoothed DTM; every 5 m is bolder
     write(os.path.join(out, "dtm_filled.tif"), dtm, bounds, cell, nodata=-9999)
@@ -403,6 +653,19 @@ def main():
     paint_transport(m_deck)  # again, for what runs over the bridges
     paint(m_building, "building")
     paint(m_stone, "stone")
+    def paint_hex(g, value):
+        at, cover = stamp(g, 5)
+        rgb = np.array([int(value[j:j + 2], 16) for j in (1, 3, 5)])
+        colour[at] = np.round(colour[at] + cover[..., None] * (rgb - colour[at].astype(float)))
+
+    if boats:
+        paint(m_pontoon, "pontoon")
+    for parts in boats:
+        for g, value, _ in parts:
+            paint_hex(g, value)
+    for i, (body, windows, roof) in enumerate(car_parts):
+        for part, value in ((body, CARS[i % len(CARS)]), (windows, "#3a444d"), (roof, CARS[i % len(CARS)])):
+            paint_hex(part, value)
 
     assert np.isfinite(z).all() and z.min() >= dsm.min() - 1 and z.max() <= dsm.max() + 1, "bad heights"
     assert m_building.any() and vegetation.any(), "no buildings or no vegetation found"

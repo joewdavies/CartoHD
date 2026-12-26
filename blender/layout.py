@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
-from prep_map import HERE, OSM_CREDIT, PLACES, SOURCES
+from prep_map import BUILDINGS_CREDIT, HERE, OSM_CREDIT, PLACES, SOURCES
 
 INK, SOFT, PAPER = "#3a332b", "#7a6f60", "#fbf8ef"
 AUTHORS, TAG = "map by Joseph Davies and CartoHD by Julien Gaffuri", "@joewdavies"
@@ -80,6 +80,8 @@ draw.text(((left + right) / 2, line - 0.8 * u), "200 m", font=handwriting(3, 600
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=font("pala.ttf", 0.85), fill=SOFT, anchor="rs")
+if "cogs" in source:
+    draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=font("pala.ttf", 0.85), fill=SOFT, anchor="rs")
 
 # tag over the corner of the map
 overlay = Image.new("RGBA", page.size)
