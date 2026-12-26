@@ -22,12 +22,8 @@ u = w / 100  # layout unit: 1% of the map width
 px_per_m = w / (xmax - xmin)
 
 
-def font(file, size):
-    return ImageFont.truetype(file, round(size * u))
-
-
 def handwriting(size, weight=500):
-    f = font(os.path.join(HERE, "fonts", "Caveat.ttf"), size)
+    f = ImageFont.truetype(os.path.join(HERE, "fonts", "Caveat.ttf"), round(size * u))
     f.set_variation_by_axes([weight])
     return f
 
@@ -59,14 +55,12 @@ page.paste(art, (margin, margin))
 draw = ImageDraw.Draw(page)
 draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline=INK, width=max(1, round(0.08 * u)))
 
-# title, letter-spaced
-x, base, big = margin, margin + h + 7.6 * u, font("pala.ttf", 6)
-for letter in place["title"].upper():
-    draw.text((x, base), letter, font=big, fill=INK, anchor="ls")
-    x += draw.textlength(letter, font=big) + 0.9 * u
+# title
+base = margin + h + 7.2 * u
+draw.text((margin, base), place["title"], font=handwriting(8.6, 700), fill=INK, anchor="ls")
 lon, lat = Transformer.from_crs(source["crs"], 4326, always_xy=True).transform((xmin + xmax) / 2, (ymin + ymax) / 2)
-draw.text((margin + 0.2 * u, base + 3.2 * u), f"{place['subtitle']}   ·   {lat:.3f}° N  {abs(lon):.3f}° {'W' if lon < 0 else 'E'}",
-          font=font("palai.ttf", 1.9), fill=SOFT, anchor="ls")
+draw.text((margin + 0.2 * u, base + 4 * u), f"{place['subtitle']}   ·   {lat:.3f}° N  {abs(lon):.3f}° {'W' if lon < 0 else 'E'}",
+          font=handwriting(2.3), fill=SOFT, anchor="ls")
 
 # hand-drawn scale bar: two ticks joined by a line, exactly 200 m between the ticks
 right, line = margin + w - 0.4 * u, margin + h + 5.2 * u
@@ -79,9 +73,9 @@ draw.text(((left + right) / 2, line - 0.8 * u), "200 m", font=handwriting(3, 600
 # credits
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
-draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=font("pala.ttf", 0.85), fill=SOFT, anchor="rs")
+draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
 if "cogs" in source:
-    draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=font("pala.ttf", 0.85), fill=SOFT, anchor="rs")
+    draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=handwriting(1.12), fill=SOFT, anchor="rs")
 
 # tag over the corner of the map
 overlay = Image.new("RGBA", page.size)
