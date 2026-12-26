@@ -73,3 +73,34 @@ conda create -n cartohd python=3.11 -y
 conda activate cartohd
 conda install -c conda-forge gdal pdal numpy scipy rasterio geopandas shapely fiona pyproj -y
 python src\process-blender.py
+
+## CartoHD meets geoblender
+
+CartoHD style maps (red roofs, green trees, 1 m contours), with the hillshade and shadows ray traced by
+Blender using the [geoblender](https://github.com/joewdavies/geoblender) recipe.
+Needs the `cartohd` environment above and Blender 5.0 or later. From this folder:
+
+```
+conda activate cartohd
+python prep_map.py conwy
+"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe" -b -P render_map.py -- tmp/conwy
+python layout.py conwy
+```
+
+- Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `ronda`, `toledo`.
+  Add your own to `PLACES` in `prep_map.py`.
+- Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
+- Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
+- Light and vertical exaggeration are at the top of `render_map.py`.
+
+| Source | Data | Buildings and trees from | Download |
+|---|---|---|---|
+| `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
+| `spain` | classified point cloud | LiDAR classes | by hand, see below |
+
+The Spanish [download site](https://centrodedescargas.cnig.es/CentroDescargas/lidar-tercera-cobertura) checks that
+you are human, so save the tiles listed next to each place in `prep_map.py` into `tmp/<place>/input` yourself.
+
+`layout.py` prints the credit for each source on the poster. Keep it when publishing.

@@ -1,0 +1,93 @@
+"""Frame map.png with a title, scale bar and credits: python layout.py conwy  ->  tmp/conwy/poster.png"""
+import os
+import sys
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from pyproj import Transformer
+
+from prep_map import HERE, OSM_CREDIT, PLACES, SOURCES
+
+INK, SOFT, PAPER = "#3a332b", "#7a6f60", "#fbf8ef"
+AUTHORS, TAG = "map by Joseph Davies and CartoHD by Julien Gaffuri", "@joewdavies"
+
+name = sys.argv[1]
+place = PLACES[name]
+source = SOURCES[place["source"]]
+xmin, ymin, xmax, ymax = place["bounds"]
+folder = os.path.join(HERE, "tmp", name)
+art = Image.open(os.path.join(folder, "map.png")).convert("RGB")
+w, h = art.size
+u = w / 100  # layout unit: 1% of the map width
+px_per_m = w / (xmax - xmin)
+
+
+def font(file, size):
+    return ImageFont.truetype(file, round(size * u))
+
+
+def handwriting(size, weight=500):
+    f = font(os.path.join(HERE, "fonts", "Caveat.ttf"), size)
+    f.set_variation_by_axes([weight])
+    return f
+
+
+def pen_stroke(a, b, seed):
+    """A line from a to b as a pen would draw it: a slight bow and wobble, thinning towards the end."""
+    a, b = np.array(a, float), np.array(b, float)
+    length = np.hypot(*(b - a))
+    along = (b - a) / length
+    t = np.linspace(0, 1, int(length))
+    rng = np.random.default_rng(seed)
+    wobble = sum(rng.uniform(-1, 1) * np.sin(np.pi * k * t) / k for k in range(1, 6)) * (0.1 * u + 0.004 * length)
+    radius = 0.13 * u * (1 - 0.35 * t + 0.12 * np.sin(9 * t + rng.uniform(0, 6)))
+    points = a + np.outer(t, b - a) + np.outer(wobble, (-along[1], along[0]))
+    # drawn 4 times larger and shrunk, so the edges are smooth
+    pad = u
+    x0, y0 = np.floor(points.min(0) - pad).astype(int)
+    x1, y1 = np.ceil(points.max(0) + pad).astype(int)
+    mask = Image.new("L", ((x1 - x0) * 4, (y1 - y0) * 4))
+    pen = ImageDraw.Draw(mask)
+    for (px, py), rad in zip((points - (x0, y0)) * 4, radius * 4):
+        pen.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
+    page.paste(INK, (int(x0), int(y0)), mask.resize((x1 - x0, y1 - y0), Image.LANCZOS))
+
+
+margin, band = round(4 * u), round(15 * u)
+page = Image.new("RGB", (w + 2 * margin, h + margin + band), PAPER)
+page.paste(art, (margin, margin))
+draw = ImageDraw.Draw(page)
+draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline=INK, width=max(1, round(0.08 * u)))
+
+# title, letter-spaced
+x, base, big = margin, margin + h + 7.6 * u, font("pala.ttf", 6)
+for letter in place["title"].upper():
+    draw.text((x, base), letter, font=big, fill=INK, anchor="ls")
+    x += draw.textlength(letter, font=big) + 0.9 * u
+lon, lat = Transformer.from_crs(source["crs"], 4326, always_xy=True).transform((xmin + xmax) / 2, (ymin + ymax) / 2)
+draw.text((margin + 0.2 * u, base + 3.2 * u), f"{place['subtitle']}   ·   {lat:.3f}° N  {abs(lon):.3f}° {'W' if lon < 0 else 'E'}",
+          font=font("palai.ttf", 1.9), fill=SOFT, anchor="ls")
+
+# hand-drawn scale bar: two ticks joined by a line, exactly 200 m between the ticks
+right, line = margin + w - 0.4 * u, margin + h + 5.2 * u
+left = right - 200 * px_per_m
+pen_stroke((left, line - 1.1 * u), (left, line + 1.0 * u), seed=1)
+pen_stroke((right, line - 1.0 * u), (right, line + 1.1 * u), seed=2)
+pen_stroke((left, line), (right, line), seed=3)
+draw.text(((left + right) / 2, line - 0.8 * u), "200 m", font=handwriting(3, 600), fill=INK, anchor="ms")
+
+# credits
+right = margin + w
+draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
+draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=font("pala.ttf", 0.85), fill=SOFT, anchor="rs")
+
+# tag over the corner of the map
+overlay = Image.new("RGBA", page.size)
+tag = ImageDraw.Draw(overlay)
+corner = (margin + w - 1.3 * u, margin + h - 1.5 * u)
+tag.text((corner[0] + 0.07 * u, corner[1] + 0.07 * u), TAG, font=handwriting(2.6, 600), fill=(40, 35, 30, 110), anchor="rs")
+tag.text(corner, TAG, font=handwriting(2.6, 600), fill=(232, 232, 232, 225), anchor="rs")
+page.paste(overlay, mask=overlay)
+
+page.save(os.path.join(folder, "poster.png"))
+print("saved", os.path.join(folder, "poster.png"), page.size)
