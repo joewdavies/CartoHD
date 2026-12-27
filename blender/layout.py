@@ -28,15 +28,16 @@ def handwriting(size, weight=500):
     return f
 
 
-def pen_stroke(a, b, seed):
-    """A line from a to b as a pen would draw it: a slight bow and wobble, thinning towards the end."""
+def pen_stroke(a, b, seed, ink=INK, grow=0):
+    """A line from a to b as a pen would draw it: a slight bow and wobble, thinning towards the end.
+    grow: extra thickness on each side."""
     a, b = np.array(a, float), np.array(b, float)
     length = np.hypot(*(b - a))
     along = (b - a) / length
     t = np.linspace(0, 1, int(length))
     rng = np.random.default_rng(seed)
     wobble = sum(rng.uniform(-1, 1) * np.sin(np.pi * k * t) / k for k in range(1, 6)) * (0.1 * u + 0.004 * length)
-    radius = 0.13 * u * (1 - 0.35 * t + 0.12 * np.sin(9 * t + rng.uniform(0, 6)))
+    radius = 0.13 * u * (1 - 0.35 * t + 0.12 * np.sin(9 * t + rng.uniform(0, 6))) + grow
     points = a + np.outer(t, b - a) + np.outer(wobble, (-along[1], along[0]))
     # drawn 4 times larger and shrunk, so the edges are smooth
     pad = u
@@ -46,7 +47,7 @@ def pen_stroke(a, b, seed):
     pen = ImageDraw.Draw(mask)
     for (px, py), rad in zip((points - (x0, y0)) * 4, radius * 4):
         pen.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
-    page.paste(INK, (int(x0), int(y0)), mask.resize((x1 - x0, y1 - y0), Image.LANCZOS))
+    page.paste(ink, (int(x0), int(y0)), mask.resize((x1 - x0, y1 - y0), Image.LANCZOS))
 
 
 margin, band = round(4 * u), round(15 * u)
@@ -78,9 +79,17 @@ draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=hand
 if "cogs" in source:
     draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=handwriting(1.12), fill=SOFT, anchor="rs")
 
-# place names
-for text, east, north, size in place.get("labels", []):
+# place names, with a line to the exact spot if it is a point and not an area
+for i, (text, east, north, size, *spot) in enumerate(place.get("labels", [])):
     at = (margin + east * px_per_m, margin + h - north * px_per_m)
+    if spot:
+        end = np.array((margin + spot[0][0] * px_per_m, margin + h - spot[0][1] * px_per_m))
+        x0, y0, x1, y1 = draw.textbbox(at, text, font=handwriting(size, 700), anchor="mm")
+        start = np.clip(end, (x0 - 0.5 * u, y0 - 0.3 * u), (x1 + 0.5 * u, y1 + 0.3 * u))  # the side of the name that is nearest
+        for ink, grow in ((INK, 0.13 * u), ("#fffdf6", 0)):
+            pen_stroke(start, end, 10 + i, ink, grow)
+            dot = 0.32 * u + grow
+            draw.ellipse((*(end - dot), *(end + dot)), fill=ink)
     draw.text(at, text, font=handwriting(size, 700), fill="#fffdf6", stroke_width=round(0.17 * u), stroke_fill=INK, anchor="mm")
 
 # tag over the corner of the map
