@@ -109,7 +109,7 @@ required. The rest is optional:
 
 | Setting | What it does |
 |---|---|
-| `labels` | place names: text, metres east and north of the lower left corner, size in % of the map width. For a point instead of an area, add its (metres east, metres north) to draw a line from the name to it |
+| `labels` | place names: text, metres east and north of the lower left corner, size in % of the map width. For a point instead of an area, give its exact spot and add the side for the name (`"ne"`, `"se"`, `"sw"` or `"nw"`): a short line joins them |
 | `px` | output pixels per metre, 4 by default. Use less for a large area |
 | `contours` | metres between two contours, 1 by default. Every fifth one is bolder |
 | `water`, `high_tide` | by the sea only: height of the water when the LiDAR was flown, and the height below which land beside it is tidal sand |

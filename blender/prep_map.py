@@ -100,7 +100,7 @@ SOURCES = {
 # Luxembourg has no cars to find: its surface model comes without them.
 # not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
 # labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
-# A point instead of an area also gets the (metres east, north) of its exact spot, for a line from the name to it.
+# For a point instead of an area: its exact spot, and the side for the name ("ne", "se", "sw" or "nw").
 # cranes: remove construction cranes from a classified point cloud.
 # not_hedges: boxes. sheep: how many to scatter in each field, invented and drawn larger than life.
 # ground: land colour where OSM maps nothing, such as "field" in farmland.
@@ -197,8 +197,8 @@ PLACES = {
                        ("Gstaad", 1960, 2030, 3), ("Gstaad Palace", 2170, 1810, 1.8), ("Eggli", 310, 680, 2.8), ("Saane", 1450, 1900, 2.2)]),
     "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
                  bounds=(2600700, 1199100, 2601800, 1200100), cars=True, labels=[
-        ("Aare", 480, 262, 4), ("Münster", 330, 405, 2.4, (283, 474)), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 610, 815, 2.2, (726, 647)),
-        ("Untertorbrücke", 960, 755, 2.2, (812, 711)), ("Bärengraben", 1000, 500, 2.2, (898, 560)), ("Rosengarten", 975, 955, 2.4)]),
+        ("Aare", 480, 262, 4), ("Münster", 290, 468, 2.4, "se"), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 726, 647, 2.2, "ne"),
+        ("Untertorbrücke", 820, 712, 2.2, "ne"), ("Bärengraben", 898, 560, 2.2, "se"), ("Rosengarten", 975, 955, 2.4)]),
     # Spanish tiles are named by their left and top edge in km: PNOA_<year>_<region>_306-4068_...
     "ronda": dict(source="spain", title="Ronda", subtitle="Andalucía, Spain",  # tiles 306-4068 and 306-4069
                   bounds=(306000, 4067600, 307000, 4068600)),
