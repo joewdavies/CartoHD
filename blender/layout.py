@@ -77,6 +77,11 @@ draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=hand
 if "cogs" in source:
     draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=handwriting(1.12), fill=SOFT, anchor="rs")
 
+# place names
+for text, east, north, size in place.get("labels", []):
+    at = (margin + east * px_per_m, margin + h - north * px_per_m)
+    draw.text(at, text, font=handwriting(size, 700), fill="#fffdf6", stroke_width=round(0.17 * u), stroke_fill=INK, anchor="mm")
+
 # tag over the corner of the map
 overlay = Image.new("RGBA", page.size)
 tag = ImageDraw.Draw(overlay)

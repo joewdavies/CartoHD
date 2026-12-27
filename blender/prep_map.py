@@ -21,7 +21,7 @@ from rasterio.fill import fillnodata
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
 from scipy.ndimage import (binary_closing, binary_opening, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
-                           minimum_filter, uniform_filter, zoom)
+                           maximum_filter, minimum_filter, uniform_filter, zoom)
 from scipy.signal import fftconvolve
 from shapely import contains_xy
 from shapely.geometry import LineString, Polygon, box, shape
@@ -59,6 +59,7 @@ SOURCES = {
 # boats: draw boat-sized objects on the water, the sand and in the boatyards as boats. cars: same in the car parks.
 # Luxembourg has no cars to find: its surface model comes without them.
 # not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
+# labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
     "conwy": dict(source="wales", title="Conwy", subtitle="Conwy County, Wales",
@@ -76,7 +77,9 @@ PLACES = {
     "cardiff": dict(source="wales", title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950), cars=True),
     "luxembourg": dict(source="luxembourg", title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550)),
     "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
-                 bounds=(2600700, 1199100, 2601800, 1200100), cars=True),
+                 bounds=(2600700, 1199100, 2601800, 1200100), cars=True, labels=[
+        ("Aare", 480, 262, 4), ("Münster", 300, 424, 2.4), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 722, 688, 2.2),
+        ("Untertorbrücke", 925, 735, 2.2), ("Bärengraben", 965, 535, 2.2), ("Rosengarten", 975, 955, 2.4)]),
     # Spanish tiles are named by their left and top edge in km: PNOA_<year>_<region>_306-4068_...
     "ronda": dict(source="spain", title="Ronda", subtitle="Andalucía, Spain",  # tiles 306-4068 and 306-4069
                   bounds=(306000, 4067600, 307000, 4068600)),
@@ -92,7 +95,7 @@ COLOURS = {
     "sand": "#ead9ae", "water": "#8fc1d6",
     "casing": "#a5977f", "primary": "#f6b758", "secondary": "#fbdc82", "minor": "#ffffff",
     "pedestrian": "#f3dccb", "path": "#c9ac7c", "rail": "#8d8781", "deck": "#d8d2c6",
-    "contour": "#c08a4a", "vegetation": "#8dbb55", "building": "#ea6a45", "stone": "#cdb795",
+    "contour": "#c08a4a", "vegetation": "#8dbb55", "building": "#ee7440", "stone": "#cdb795",
     "pontoon": "#b9ab94",
 }
 HULLS = ("#ffffff", "#2f5d8c", "#ffffff", "#c8443c", "#ffffff", "#2c8c8a", "#f2c14e", "#ffffff", "#1f3a5f")
@@ -409,6 +412,47 @@ def find_pontoon(line, height, bounds, cell):
     return LineString([p, q]).buffer(1.1, cap_style="flat") if score < 0.35 else None
 
 
+def climb(h):
+    """For each pixel, the number of the summit it reaches by always going to its highest neighbour."""
+    index = np.arange(h.size).reshape(h.shape)
+    best, to = h.copy(), index.copy()
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            here = (slice(max(0, -di), h.shape[0] - max(0, di)), slice(max(0, -dj), h.shape[1] - max(0, dj)))
+            there = (slice(max(0, di), h.shape[0] + min(0, di)), slice(max(0, dj), h.shape[1] + min(0, dj)))
+            up = h[there] > best[here]
+            best[here][up] = h[there][up]
+            to[here][up] = index[there][up]
+    to = to.ravel()
+    while True:  # jump twice as far each time
+        further = to[to]
+        if (further == to).all():
+            return to.reshape(h.shape)
+        to = further
+
+
+def flow_ripples(water, banks, rng):
+    """Streaks along the banks, about -1 to 1: noise averaged along the direction of the nearest banks."""
+    # bank direction, on a 1 m grid. Doubled angles, so that opposite directions add up instead of cancelling
+    gy, gx = np.gradient(gaussian_filter(banks[::PX, ::PX].astype("float32"), 3))
+    cos2, sin2 = gaussian_filter(gx * gx - gy * gy, 20), gaussian_filter(2 * gx * gy, 20)
+    angle = np.arctan2(sin2, cos2) / 2 + np.pi / 2
+    noise = gaussian_filter(rng.standard_normal(water.shape).astype("float32"), 0.35 * PX)
+    start = np.argwhere(water).astype("float32")
+    total = np.zeros(len(start), "float32")
+    for way in (1, -1):
+        at, last = start.copy(), None
+        for k in range(14):
+            i, j = (np.clip(at[:, a], 0, water.shape[a] - 1).astype(int) for a in (0, 1))
+            total += noise[i, j] * np.exp(-(k / 8) ** 2)
+            a = angle[i // PX, j // PX]
+            step = np.stack([np.sin(a), np.cos(a)], 1).astype("float32")
+            step *= way if last is None else np.where((step * last).sum(1) < 0, -1, 1)[:, None]
+            at += step * 0.4 * PX
+            last = step
+    return np.clip(total / (2 * total.std()), -1, 1)
+
+
 def main():
     name = sys.argv[1]
     place = PLACES[name]
@@ -551,7 +595,8 @@ def main():
     raw, clean = os.path.join(out, "vegetation_raw.tif"), os.path.join(out, "vegetation.tif")
     write(raw, green.astype("uint8"), bounds, cell, nodata=0)
     sequential_buffer_tiff(raw, clean, [-n, n])
-    vegetation = upsample(read(clean) == 1, f) > 0.5
+    # rounded crowns instead of the square pixels of the LiDAR
+    vegetation = gaussian_filter(upsample(read(clean) == 1, f), 0.7 * PX) > 0.45
 
     m_building, m_deck = burn(buildings), burn(decks)
     # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
@@ -615,6 +660,30 @@ def main():
             m = burn([p[i] for p in car_parts])
             z[m] = ground[m] + h
 
+    rng = np.random.default_rng(1)
+    # single trees: the treetops of the smoothed canopy, and what slopes up to them
+    crowns = vegetation & ~m_building & ~m_stone & ~m_deck
+    canopy = np.where(crowns, np.maximum(gaussian_filter(z, 0.4 * PX) - ground, 0), 0)
+    summits, numbers = np.unique(climb(gaussian_filter(canopy, 0.9 * PX))[vegetation], return_inverse=True)
+    tree = np.full(fine_shape, -1, "int32")
+    tree[vegetation] = numbers
+    n_trees = len(summits)
+    print(n_trees, "trees")
+
+    def dome(mask, metres):  # 0 at the edge of the mask, rounding up to 1
+        return np.sqrt(1 - (1 - np.minimum(distance_transform_edt(mask) / PX / metres, 1)) ** 2)
+    gaps = maximum_filter(tree, 3) != minimum_filter(tree, 3)
+    canopy *= 0.35 + 0.65 * dome(vegetation, 1.5)
+    canopy -= np.minimum(0.2 * canopy, 0.7) * (1 - dome(~gaps, 1.2))  # shallow: deeper gaps look like black outlines
+    z[crowns] = (ground + canopy)[crowns]
+
+    # water: a faint ripple along the banks, away from the boats
+    open_water = water.copy()
+    if boats:
+        open_water &= ~burn(pontoons + [parts[0][0] for parts in boats])
+    if open_water.any():
+        z[open_water] += 0.1 * flow_ripples(open_water, water | m_deck, rng)
+
     # contours: constant line width, from CartoHD's smoothed DTM; every 5 m is bolder
     write(os.path.join(out, "dtm_filled.tif"), dtm, bounds, cell, nodata=-9999)
     smooth(os.path.join(out, "dtm_filled.tif"), os.path.join(out, "dtm_smoothed.tif"), 2 * n)
@@ -636,6 +705,9 @@ def main():
     paint(contour, "contour")
     paint(z_tidal, "sand")
     paint(water, "water")
+    if water.any():  # deeper blue away from the shore, for looks: the depth is not measured
+        off_shore = 1 - np.exp(-distance_transform_edt(water) / PX / 18)
+        colour[water] = (colour[water] * (1 - off_shore[water, None] * (0.30, 0.17, 0.09))).astype("uint8")
 
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
     m_kinds = [(burn(geoms), kind) for kind, geoms in roads]
@@ -649,6 +721,11 @@ def main():
 
     paint_transport(~water)
     paint(vegetation, "vegetation")
+    # each tree its own green: lighter or darker, warmer or cooler
+    light, warm = rng.uniform(-0.17, 0.17, n_trees), rng.uniform(-0.12, 0.12, n_trees)
+    light, warm = light[tree[vegetation]], warm[tree[vegetation]]
+    tint = np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
+    colour[vegetation] = np.clip(colour[vegetation] * tint, 0, 255).astype("uint8")
     paint(m_deck, "deck")
     paint_transport(m_deck)  # again, for what runs over the bridges
     paint(m_building, "building")

@@ -94,6 +94,8 @@ python layout.py conwy
 - Light and vertical exaggeration are at the top of `render_map.py`.
 
 - Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castles and town walls in stone.
+- `labels` in `PLACES` are the handwritten place names. Trees are split at the treetops, each with its own green.
+  The ripples and the darker blue away from the shore are decoration, not measurements.
 - `boats` and `cars` in `PLACES` draw what the LiDAR saw on the water and in the car parks. Position, direction and
   boat size are measured, the shapes and colours are made up.
 - Houses missing from OSM come from [Overture Maps](https://overturemaps.org) and, with the 1 m data, from flat roofs in the LiDAR.
