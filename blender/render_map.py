@@ -1,5 +1,5 @@
 """Render the images from prep_map.py with the geoblender recipe: plane, adaptive subdivision,
-true displacement, orthographic camera and a sun from the north-west. See readme.md.
+true displacement, orthographic camera and a sun from the north-west, plus the objects of objects3d.py. See readme.md.
 
 blender -b -P render_map.py -- <folder> [percent of full size, default 100]
 """
@@ -9,6 +9,9 @@ import os
 import sys
 
 import bpy
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from objects3d import add_objects
 
 args = sys.argv[sys.argv.index("--") + 1:]
 folder = os.path.abspath(args[0])
@@ -60,6 +63,8 @@ displacement.inputs["Scale"].default_value = units_per_metre * EXAGGERATION
 links.new(colour_node.outputs["Color"], bsdf.inputs["Base Color"])
 links.new(height_node.outputs["Color"], displacement.inputs["Height"])
 links.new(displacement.outputs["Displacement"], nodes["Material Output"].inputs["Displacement"])
+
+add_objects(folder, material, (-sx, -sy), units_per_metre, EXAGGERATION)
 
 # sun from the north-west, plus soft sky light so shadows keep their colour
 sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))

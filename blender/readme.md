@@ -163,3 +163,13 @@ The Spanish [download site](https://centrodedescargas.cnig.es/CentroDescargas/li
 you are human, so save the tiles listed next to each place in `prep_map.py` into `tmp/<place>/input` yourself.
 
 `layout.py` prints the credit for each source on the poster. Keep it when publishing.
+
+### One command
+
+`python make.py conwy bern` (in the `cartohd` environment) runs all steps, and `-p 40` makes a quick preview. Read `tmp/<place>/check.png`
+afterwards: it enlarges the darkest spots, where mistakes show. `--layout` only redoes the poster.
+
+- `places.py`: sources and places. Places in `tmp/private_places.py` (a Python dict) stay out of git.
+- `prep_map.py`: heights, colours, and the positions of trees and cars.
+- `objects3d.py`: the 3D trees, cars, water and building models. Tree shapes are invented; positions and sizes come from the LiDAR.
+- `models` in a place: a swissBUILDINGS3D tile for clean roofs. `closeups`: middle of each detail image, in metres.

@@ -1,4 +1,6 @@
-"""Frame map.png with a title, scale bar and credits: python layout.py conwy  ->  tmp/conwy/poster.png"""
+"""Frame map.png with a title, scale bar and credits: python layout.py conwy  ->  tmp/conwy/poster.png,
+and copies and close-ups small enough for Bluesky and X in tmp/social."""
+import io
 import os
 import sys
 
@@ -6,8 +8,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 
-from prep_map import BUILDINGS_CREDIT, HERE, OSM_CREDIT, PLACES, SOURCES
+from places import BUILDINGS_CREDIT, OSM_CREDIT, PLACES, SOURCES
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 INK, SOFT, PAPER = "#3a332b", "#7a6f60", "#fbf8ef"
 AUTHORS, TAG = "map by Joseph Davies and CartoHD by Julien Gaffuri", "@joewdavies"
 
@@ -75,11 +78,13 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-if "cogs" in source:
-    draw.text((right, base + 4.8 * u), BUILDINGS_CREDIT, font=handwriting(1.12), fill=SOFT, anchor="rs")
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}, tree shapes invented."
+draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source else note,
+          font=handwriting(1.12), fill=SOFT, anchor="rs")
 
 # place names: on top of an area, or beside a point with a short line to it, always at the same angle
 for text, east, north, size, *side in place.get("labels", []):
+    size = max(size, 2.7)  # to be read on a phone
     at, anchor = np.array((margin + east * px_per_m, margin + h - north * px_per_m)), "mm"
     if side:
         right, down = 1 if "e" in side[0] else -1, 1 if "s" in side[0] else -1
@@ -91,13 +96,43 @@ for text, east, north, size, *side in place.get("labels", []):
         at, anchor = elbow + (right * 0.35 * u, down * 0.35 * u), "lm" if right > 0 else "rm"
     draw.text(tuple(at), text, font=handwriting(size, 700), fill="#fffdf6", stroke_width=round(0.17 * u), stroke_fill=INK, anchor=anchor)
 
-# tag over the corner of the map
-overlay = Image.new("RGBA", page.size)
-tag = ImageDraw.Draw(overlay)
-corner = (margin + w - 1.3 * u, margin + h - 1.5 * u)
-tag.text((corner[0] + 0.07 * u, corner[1] + 0.07 * u), TAG, font=handwriting(2.6, 600), fill=(40, 35, 30, 110), anchor="rs")
-tag.text(corner, TAG, font=handwriting(2.6, 600), fill=(232, 232, 232, 225), anchor="rs")
-page.paste(overlay, mask=overlay)
 
+def tag(picture, x, y, size):
+    """The author's tag, ending at x, y."""
+    overlay = Image.new("RGBA", picture.size)
+    pen = ImageDraw.Draw(overlay)
+    shadow = size / 37
+    pen.text((x + shadow, y + shadow), TAG, font=handwriting(size / u, 600), fill=(40, 35, 30, 110), anchor="rs")
+    pen.text((x, y), TAG, font=handwriting(size / u, 600), fill=(232, 232, 232, 225), anchor="rs")
+    picture.paste(overlay, mask=overlay)
+
+
+def save_small(picture, file, limit):
+    """The best JPEG below a number of bytes."""
+    for quality in range(95, 20, -1):
+        data = io.BytesIO()
+        picture.save(data, "JPEG", quality=quality, optimize=True, progressive=True)
+        if data.tell() < limit:
+            break
+    with open(os.path.join(social, f"{name}_{file}.jpg"), "wb") as f:
+        f.write(data.getvalue())
+
+
+tag(page, margin + w - 1.3 * u, margin + h - 1.5 * u, 2.6 * u)
 page.save(os.path.join(folder, "poster.png"))
-print("saved", os.path.join(folder, "poster.png"), page.size)
+
+if px_per_m < place.get("px", 4):
+    sys.exit(print("preview: post images not replaced"))
+social = os.path.join(HERE, "tmp", "social")
+os.makedirs(social, exist_ok=True)
+for site, longest, limit in (("bluesky", 2000, 980_000), ("x", 4096, 4_900_000)):
+    k = longest / max(page.size)
+    save_small(page.resize((round(page.width * k), round(page.height * k)), Image.LANCZOS), site, limit)
+SIDE = 1600
+for i, (what, (east, north)) in enumerate(place.get("closeups", {}).items(), 1):
+    x = min(max(round(east * px_per_m) - SIDE // 2, 0), w - SIDE)
+    y = min(max(round(h - north * px_per_m) - SIDE // 2, 0), h - SIDE)
+    detail = art.crop((x, y, x + SIDE, y + SIDE))
+    tag(detail, SIDE - 40, SIDE - 40, 72)
+    save_small(detail, f"closeup{i}_{what}", 980_000)
+print("saved the poster and post images of", name)

@@ -1,0 +1,199 @@
+"""Trees, cars, building models and wet water on top of the relief, for render_map.py.
+Positions and sizes come from prep_map.py; the shapes of the trees and cars are invented."""
+import math
+import os
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+CARS = ("#f4f4f2", "#c9cdd1", "#8b9299", "#3c4248", "#b8382f", "#35608f", "#f4f4f2", "#5b6066")
+
+
+def linear(rgb):
+    """sRGB from 0 to 255, or a hex code, as Blender's linear colours."""
+    if isinstance(rgb, str):
+        rgb = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)]
+    c = np.asarray(rgb, float) / 255
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def maths(tree, operation, *values):
+    """A math node; the values are numbers or the outputs of other nodes."""
+    node = tree.nodes.new("ShaderNodeMath")
+    node.operation = operation
+    for socket, value in zip(node.inputs, values):
+        if isinstance(value, (int, float)):
+            socket.default_value = value
+        else:
+            tree.links.new(value, socket)
+    return node.outputs[0]
+
+
+def new_material(name, colour=None, roughness=1, specular=0):
+    """Without a colour, each object brings its own."""
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    tree = material.node_tree
+    bsdf = tree.nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Specular IOR Level"].default_value = specular
+    if colour is None:
+        tree.links.new(tree.nodes.new("ShaderNodeObjectInfo").outputs["Color"], bsdf.inputs["Base Color"])
+    else:
+        bsdf.inputs["Base Color"].default_value = (*linear(colour), 1)
+    return material
+
+
+def new_mesh(name, vertices, faces, material):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([tuple(v) for v in vertices], [], [tuple(map(int, f)) for f in faces])
+    mesh.materials.append(material)
+    return mesh
+
+
+def broadleaf(seed, material, leaves=5200):
+    """An irregular crown, 1 wide and 1 high: a few uneven boughs covered with small tilted leaves."""
+    rng = np.random.default_rng(seed)
+    n = rng.integers(7, 11)
+    angle, out = np.sort(rng.uniform(0, 2 * math.pi, n)), rng.uniform(0.3, 0.62, n)
+    boughs = np.c_[out * np.cos(angle), out * np.sin(angle), rng.uniform(-0.28, 0.22, n)]
+    boughs = np.r_[boughs, [[*rng.uniform(-0.15, 0.15, 2), 0.22]], [[*rng.uniform(-0.15, 0.15, 2), -0.05]]]
+    radius = np.r_[rng.uniform(0.3, 0.5, n), 0.5, 0.6]
+    bm = bmesh.new()
+    for c, r in zip(boughs, radius):  # solid inside, so that no ground shows through
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r * 0.86, matrix=Matrix.Translation(c))
+    vertices = [tuple(v.co) for v in bm.verts]
+    bm.verts.index_update()
+    faces = [tuple(v.index for v in f.verts) for f in bm.faces]
+    bm.free()
+    bough = rng.choice(len(boughs), leaves, p=radius ** 2 / (radius ** 2).sum())
+    way = rng.normal(size=(leaves, 3))
+    way[:, 2] = np.abs(way[:, 2]) * 1.2 - 0.3
+    way /= np.linalg.norm(way, axis=1)[:, None]
+    at = boughs[bough] + way * (radius[bough] * rng.uniform(0.84, 1.1, leaves))[:, None]
+    hidden = (np.linalg.norm(at[:, None] - boughs, axis=2) < radius * 0.8).any(1)
+    for p, w in zip(at[~hidden], way[~hidden]):
+        normal = w + rng.normal(size=3) * 0.38
+        a = np.cross(normal, rng.normal(size=3))
+        b = np.cross(normal, a)
+        size = rng.uniform(0.035, 0.07)
+        a, b = a / np.linalg.norm(a) * size * 1.5, b / np.linalg.norm(b) * size
+        faces.append(range(len(vertices), len(vertices) + 4))
+        vertices += [p + a, p + b, p - a, p - b]
+    v = np.array(vertices)
+    v[:, :2] /= np.percentile(np.hypot(v[:, 0], v[:, 1]), 98)
+    v[:, 2] = (v[:, 2] - v[:, 2].max()) / np.ptp(v[:, 2])
+    return new_mesh("broadleaf", v, faces, material)
+
+
+def conifer(seed, material, layers=16, branches=15):
+    rng = np.random.default_rng(seed)
+    vertices, faces = [], []
+    for k in range(layers):
+        z, turn, top = -1 + k / layers, rng.uniform(0, 6), len(vertices)
+        vertices.append((0, 0, z + 2.6 / layers))
+        for i in range(2 * branches):  # tips and the gaps between them
+            r = (1 - k / layers) * (0.78 if i % 2 else 1) * rng.uniform(0.85, 1.06)
+            a = turn + math.pi * i / branches
+            vertices.append((r * math.cos(a), r * math.sin(a), z + (0.03 if i % 2 else -0.05)))
+        faces += [(top, top + 1 + i, top + 1 + (i + 1) % (2 * branches)) for i in range(2 * branches)]
+    return new_mesh("conifer", vertices, faces, material)
+
+
+def car_mesh():
+    bm = bmesh.new()
+
+    def block(length, width, bottom, top, back=0, taper=1):
+        corners = bmesh.ops.create_cube(bm, size=1)["verts"]
+        for v in corners:
+            t = taper if v.co.z > 0 else 1
+            v.co = Vector((v.co.x * length * t + back, v.co.y * width * t, bottom if v.co.z < 0 else top))
+        return corners
+    body = block(4.4, 1.8, 0.25, 0.95)
+    bmesh.ops.bevel(bm, geom=list({e for v in body for e in v.link_edges}), offset=0.25, segments=3, affect="EDGES")
+    windows = len(bm.faces)
+    block(2.5, 1.62, 0.93, 1.42, -0.2, 0.82)
+    roof = len(bm.faces)
+    block(1.75, 1.3, 1.42, 1.47, -0.2, 0.97)
+    for i, face in enumerate(bm.faces):
+        face.material_index = int(windows <= i < roof)
+    mesh = bpy.data.meshes.new("car")
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.materials.append(new_material("paint", None, 0.35, 0.5))
+    mesh.materials.append(new_material("glass", "#2f3a43", 0.15, 0.5))
+    return mesh
+
+
+def tile_courses(material, colour, metre):
+    """Faint lines of equal height on sloping roofs."""
+    tree = material.node_tree
+    geometry, position, normal, mix = (tree.nodes.new("ShaderNode" + n) for n in ("NewGeometry", "SeparateXYZ", "SeparateXYZ", "Mix"))
+    tree.links.new(geometry.outputs["Position"], position.inputs[0])
+    tree.links.new(geometry.outputs["True Normal"], normal.inputs[0])
+    lines = maths(tree, "SINE", maths(tree, "MULTIPLY", position.outputs["Z"], 2 * math.pi / (0.62 * metre)))
+    sloping = maths(tree, "LESS_THAN", maths(tree, "ABSOLUTE", normal.outputs["Z"]), 0.97)
+    mix.data_type = "RGBA"
+    tree.links.new(maths(tree, "MULTIPLY", lines, sloping), mix.inputs[0])
+    mix.inputs[6].default_value, mix.inputs[7].default_value = (*linear(colour), 1), (*linear(colour) * 0.84, 1)
+    tree.links.new(mix.outputs[2], tree.nodes["Principled BSDF"].inputs["Base Color"])
+
+
+def wet(ground, path, metre):
+    """A soft shine and small waves where the map shows water."""
+    tree = ground.node_tree
+    bsdf = tree.nodes["Principled BSDF"]
+    image, geometry, waves, bump = (tree.nodes.new("ShaderNode" + n) for n in ("TexImage", "NewGeometry", "TexNoise", "Bump"))
+    image.image = bpy.data.images.load(path)
+    image.image.colorspace_settings.name = "Non-Color"
+    image.extension = "EXTEND"
+    water = image.outputs["Color"]
+    tree.links.new(maths(tree, "SUBTRACT", 1, maths(tree, "MULTIPLY", water, 0.55)), bsdf.inputs["Roughness"])
+    tree.links.new(maths(tree, "MULTIPLY", water, 0.3), bsdf.inputs["Specular IOR Level"])
+    for name, value in (("Scale", 0.22 / metre), ("Detail", 1), ("Distortion", 0.6)):
+        waves.inputs[name].default_value = value
+    tree.links.new(geometry.outputs["Position"], waves.inputs["Vector"])
+    bump.inputs["Distance"].default_value = 0.5 * metre
+    tree.links.new(maths(tree, "MULTIPLY", water, 0.5), bump.inputs["Strength"])
+    tree.links.new(waves.outputs["Fac"], bump.inputs["Height"])
+    tree.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+
+def add_objects(folder, ground, corner, metre, exaggeration):
+    """corner: bottom left of the map in Blender units. metre: length of one in Blender units."""
+    data = np.load(os.path.join(folder, "objects.npz"))
+    rng = np.random.default_rng(3)
+    scale = np.array((metre, metre, metre * exaggeration))
+
+    def add(mesh, at, size, turn, colour):
+        thing = bpy.data.objects.new(mesh.name, mesh)
+        thing.location, thing.scale, thing.rotation_euler = at * scale + (*corner, 0), size * scale, (0, 0, turn)
+        thing.color = (*np.clip(colour, 0, 1), 1)
+        bpy.context.scene.collection.objects.link(thing)
+
+    for name, colour in (("roofs", data["roof_colour"]), ("walls", "#efe3cf")):
+        corners = (data[name] * scale + (*corner, 0)).reshape(-1, 3)
+        if len(corners):
+            material = new_material(name, colour)
+            if name == "roofs":
+                tile_courses(material, colour, metre * exaggeration)
+            mesh = new_mesh(name, corners, np.arange(len(corners)).reshape(-1, 3), material)
+            bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
+
+    leaf = new_material("leaf")
+    broad, firs = [broadleaf(i, leaf) for i in range(8)], [conifer(i, leaf) for i in range(3)]
+    for (x, y, z, height, radius), colour in zip(data["trees"], linear(data["leaves"]) * (1.03, 1.19, 1.08)):
+        fir = height > 11 and height / radius > 5.5 and rng.random() < 0.45  # a guess: some of the tall narrow ones
+        width = radius * (1.2 if fir else 1.14) * rng.uniform(0.95, 1.08)
+        size = np.array((width, width * rng.uniform(0.92, 1.08), height * 0.85 if fir else min(height * 0.85, 1.9 * radius)))
+        add(firs[rng.integers(3)] if fir else broad[rng.integers(8)], np.array((x, y, z + height * 1.03)), size,
+            rng.uniform(0, 2 * math.pi), colour * ((0.55, 0.72, 0.75) if fir else 1))
+
+    if len(data["cars"]):
+        car = car_mesh()
+        for x, y, z, angle in data["cars"]:
+            add(car, np.array((x, y, z)), np.ones(3), angle + math.pi * rng.integers(2), linear(CARS[rng.integers(len(CARS))]))
+
+    wet(ground, os.path.join(folder, "water.png"), metre)

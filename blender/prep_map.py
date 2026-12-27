@@ -1,7 +1,6 @@
-"""CartoHD cartography from open LiDAR, written as two images for Blender:
-height.tif (metres, float) and colour.png (flat map colours, no shading).
-Run as: python prep_map.py conwy
-Then render_map.py and layout.py. See readme.md.
+"""CartoHD cartography from open LiDAR, written for Blender as height.tif (metres, float),
+colour.png (flat map colours, no shading), water.png and objects.npz (trees, cars and building models).
+Run as: python prep_map.py conwy, or make.py for all steps. See readme.md.
 """
 import glob
 import json
@@ -23,7 +22,8 @@ from rasterio.merge import merge
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
 from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, find_objects, gaussian_filter, grey_opening, label,
-                           maximum_filter, minimum_filter, uniform_filter, zoom)
+                           maximum_filter, median_filter, minimum_filter, uniform_filter, zoom)
+from scipy.cluster.vq import kmeans2
 from scipy.signal import fftconvolve
 from shapely import STRtree, contains_xy
 from scipy.interpolate import LinearNDInterpolator
@@ -35,177 +35,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from cartoHD import sequential_buffer_tiff, smooth
 
-OSM_CREDIT = "Map data © OpenStreetMap contributors."
-BUILDINGS_CREDIT = "Some buildings: Microsoft (ODbL), via Overture Maps."
+from places import PLACES, SOURCES
+
 # old releases are deleted after some weeks: take the newest from https://docs.overturemaps.org/release-calendar
 OVERTURE = "https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/2026-12-16.0/buildings.pmtiles"
-# cogs: national surface and terrain models, only the needed window is downloaded. OSM gives the buildings.
-# otherwise: classified point clouds, where buildings and vegetation come from the LiDAR like in CartoHD.
-EA = "https://environment.data.gov.uk/spatialdata/{}/wcs?service=WCS&version=2.0.1&request=GetCoverage&format=image/tiff&CoverageId={}"
-IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff&LAYERS=IGNF_LIDAR-HD_{}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93"
-SCOT = "https://srsp-open-data.s3.eu-west-2.amazonaws.com/lidar/phase-5/{}/27700/gridded/{}_50CM_{}_PHASE5.tif"
-USGS = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{}/ept.json"
-SOURCES = {
-    "wales": dict(crs=27700, cell=1, cogs={
-        "dsm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dsm_32bit_cog.tif",
-        "dtm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dtm_32bit_cog.tif"},
-        credit="LiDAR: Welsh Government and Natural Resources Wales, via DataMapWales, Open Government Licence."),
-    # a web service instead of a file: it cuts out the area itself
-    "england": dict(crs=27700, cell=1, cogs={
-        "dsm": EA.format("lidar-composite-digital-surface-model-first-return-dsm-1m", "df4e3ec3-315e-48aa-aaaf-b5ae74d7b2bb__Lidar_Composite_Elevation_FZ_DSM_1m"),
-        "dtm": EA.format("lidar-composite-digital-terrain-model-dtm-1m", "13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m")},
-        credit="LiDAR: © Environment Agency, Open Government Licence."),
-    # 5 km tiles around Edinburgh, the other phases of the survey have the rest of the country
-    "scotland": dict(crs=27700, cell=0.5, cogs={k: [SCOT.format(k, t, k.upper()) for t in ("NT27SW", "NT27SE")] for k in ("dsm", "dtm")},
-        credit="LiDAR: © Crown copyright Scottish Government, SEPA and Scottish Water, Open Government Licence."),
-    "france": dict(crs=2154, cell=0.5, cogs={"dsm": IGN.format("MNS"), "dtm": IGN.format("MNT")},
-        credit="LiDAR HD: © IGN, Licence Ouverte 2.0."),
-    # 1 km tiles, named after their lower-left corner
-    "rhineland": dict(crs=25832, cell=1, cogs={
-        "dsm": "https://geobasis-rlp.de/data/dom1/current/tif/dom1_32_{}_{}_1_rp_2025.tif",
-        "dtm": "https://geobasis-rlp.de/data/dgm1/current/tif/dgm1_32_{}_{}_1_rp_2025.tif"},
-        credit="LiDAR: © GeoBasis-DE / LVermGeoRP (2025), dl-de/by-2-0, www.lvermgeo.rlp.de [modified]."),
-    # 500 m tiles inside one big zip, read without downloading all of it
-    "florence": dict(crs=6707, cell=0.5, tile=500, cogs={
-        "dsm": "https://datigis.comune.fi.it/grid/MDS_LIDAR_2023_ASCII.zip/32_{}_{}.ASC",
-        "dtm": "https://datigis.comune.fi.it/grid/MDT_LIDAR_2023_ASCII.zip/32_{}_{}.ASC"},
-        credit="LiDAR 2023: Comune di Firenze, CC-BY 4.0."),
-    "luxembourg": dict(crs=2169, cell=0.5, cogs={
-        "dsm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNS_Lidar2024.tif",
-        "dtm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNT_Lidar2024.tif"},
-        credit="LiDAR 2024: Administration du cadastre et de la topographie, Luxembourg (CC0)."),
-    "switzerland": dict(crs=2056, cell=0.5, stac="https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d/items",
-        credit="LiDAR: swissSURFACE3D, © swisstopo."),
-    # the same as height maps: lighter for large areas, but without point classes
-    "swiss_rasters": dict(crs=2056, cell=0.5, cogs={
-        "dsm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d-raster/items",
-        "dtm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"},
-        credit="LiDAR: swissSURFACE3D, swissALTI3D, © swisstopo."),
-    # ept: point clouds of the USGS (https://usgs.entwine.io), without classes for buildings and trees: those are found as with cogs
-    "puerto_rico": dict(crs=32161, cell=0.5, ept=USGS.format("USGS_LPC_PR_PRVI_E_2018"), credit="LiDAR 2018: USGS 3D Elevation Program."),
-    "new_york": dict(crs=32118, cell=0.5, ept=USGS.format("NY_NewYorkCity"), credit="LiDAR: USGS 3D Elevation Program."),
-    "san_francisco": dict(crs=32610, cell=0.5, ept=USGS.format("CA_SanFrancisco_1_B23"), credit="LiDAR 2023: USGS 3D Elevation Program."),
-    # text files in zips, one of them for each sheet
-    "hyogo": dict(crs=6673, cell=0.5, cogs={k: "https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/" + n + "/TXT/05/OE/28/05OE28.zip"
-                                            for k, n in (("dsm", "DSM"), ("dtm", "DEM"))},
-        credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0)."),
-    # the Spanish site asks for a human: download the tiles by hand into tmp/<place>/input
-    "spain": dict(crs=25830, cell=0.5, credit="LiDAR: PNOA-LiDAR, CC-BY 4.0 scne.es."),
-}
-
-# bounds are xmin, ymin, xmax, ymax in whole metres, in the CRS of the source.
-# Only by the sea: water is the height (m) of its surface when the LiDAR was flown, and high_tide the ground
-# height below which land joined to it is tidal sand. Elsewhere water comes from OSM.
-# boats: draw boat-sized objects on the water, the sand and in the boatyards as boats. cars: same in the car parks.
-# Luxembourg has no cars to find: its surface model comes without them.
-# not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
-# labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
-# For a point instead of an area: its exact spot, and the side for the name ("ne", "se", "sw" or "nw").
-# cranes: remove construction cranes from a classified point cloud.
-# not_hedges: boxes. sheep: how many to scatter in each field, invented and drawn larger than life.
-# ground: land colour where OSM maps nothing, such as "field" in farmland.
-# px: output pixels per metre, less for a large area. contours: metres between two contours.
-# walls: draw the lines of old city walls too, not only their outlines. For thick ones over 6 m: the height (m) of the highest.
-# "all": also ordinary walls.
-# terraces: boxes around buildings on a steep hill, whose courtyards the ground model cuts through.
-# stone: a point inside each building to draw in stone like the city walls, such as monuments.
-# look: light and relief for render_map.py. colours: other colours for this place. steep: colour of ramparts and cliffs.
-# blossom: share of the small trees in parks to draw as cherry trees in flower, invented.
-# tapered: glass towers that get narrower, as (x, y, height of the podium): the laser misses their sloping sides.
-# ships: boxes to clear.
-# areas: ground that OSM does not map, as (colour, outline).
-# islands: smallest size (m²) of a real one in the sea, for point clouds with waves in them.
-# basins: water that neither finds, as (highest water level, outline).
-PLACES = {
-    "conwy": dict(source="wales", title="Conwy", subtitle="Conwy County, Wales",
-                  bounds=(277650, 377050, 278750, 378050), labels=[
-        ("River Conwy", 715, 765, 3.6), ("Conwy Castle", 700, 350, 2.4), ("Suspension Bridge", 870, 550, 2.2),
-        ("Town Walls", 250, 570, 2.2), ("The Quay", 655, 610, 2.2)], stone=[(278429, 377461)], water=-2.25, high_tide=3.5, boats=True, cars=True,
-                  not_boats=[(278385, 377530, 278450, 377560), (278550, 377560, 278580, 377585), (278660, 377530, 278685, 377550), (278335, 377565, 278350, 377580), (278190, 377315, 278210, 377335), (278515, 377295, 278530, 377325), (278395, 377390, 278415, 377405), (278170, 377770, 278190, 377785)]),
-    "caernarfon": dict(source="wales", title="Caernarfon", subtitle="Gwynedd, Wales",
-                       bounds=(247300, 362200, 248400, 363200), labels=[
-        ("Menai Strait", 190, 880, 3.8), ("Afon Seiont", 700, 245, 2.6), ("Caernarfon Castle", 500, 405, 2.4),
-        ("Victoria Dock", 530, 905, 2.2), ("Y Maes", 640, 470, 2.2)], water=-2.0, high_tide=2.5, boats=True, cars=True,
-                       not_boats=[(247705, 362980, 247720, 363030), (247695, 362820, 247705, 362840), (247615, 362570, 247660, 362645), (247915, 362395, 247965, 362435), (247965, 362355, 248000, 362385), (248010, 362320, 248065, 362360), (248065, 362200, 248090, 362290)],
-                       boatyards=[[(247918, 362550), (247931, 362560), (247968, 362539), (247956, 362522)]], basins=[
-        (4.1, [(247780, 363130), (247840, 363192), (247960, 363192), (247960, 363130), (247800, 362975), (247725, 363005), (247722, 363040)]),
-        (-1.5, [(247625, 362730), (247665, 362730), (247675, 362640), (247700, 362590), (247620, 362590)]),
-        (0.6, [(247600, 362630), (247700, 362630), (247820, 362600), (247900, 362560), (248020, 362480), (248150, 362370),
-               (248230, 362300), (248230, 362200), (248020, 362200), (248020, 362330), (247900, 362430),
-               (247760, 362480), (247620, 362500)])]),
-    "cardiff": dict(source="wales", title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950), labels=[
-        ("River Taff", 110, 650, 2.8), ("Bute Park", 300, 770, 2.6), ("Cardiff Castle", 510, 600, 2.4),
-        ("Arms Park", 300, 335, 2.2), ("Principality Stadium", 375, 95, 2.4)], cars=True),
-    "luxembourg": dict(source="luxembourg", title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550),
-                       labels=[
-        ("Alzette", 800, 850, 3), ("Pétrusse", 410, 215, 3), ("Bock", 860, 705, 2.4), ("Grund", 760, 400, 2.4),
-        ("Place Guillaume II", 409, 545, 2.2), ("Palais Grand-Ducal", 610, 640, 2.2)]),
-    "exeter": dict(source="england", title="Exeter", subtitle="Devon, England", bounds=(291550, 91900, 292650, 92900), cars=True, walls=True,
-                   labels=[
-        ("River Exe", 270, 72, 3.4), ("Exeter Cathedral", 540, 697, 2.4), ("The Quay", 500, 205, 2.2),
-        ("Southernhay", 800, 660, 2.2), ("Princesshay", 655, 800, 2.2)]),
-    "lyon": dict(source="france", title="Lyon", subtitle="Vieux Lyon, France", bounds=(841550, 6519050, 842650, 6520050), cars=True, labels=[
-        ("Saône", 705, 690, 3.4), ("Fourvière", 125, 595, 2.4), ("Vieux Lyon", 500, 850, 2.4), ("Cathédrale Saint-Jean", 455, 570, 2.2),
-        ("Place Bellecour", 865, 190, 2.4), ("Saint-Nizier", 960, 900, 2.2)]),
-    "trier": dict(source="rhineland", title="Trier", subtitle="Rheinland-Pfalz, Germany", bounds=(328900, 5513300, 330550, 5514800), px=3,
-                  cars=True, labels=[
-        ("Mosel", 200, 850, 2.8), ("Römerbrücke", 160, 510, 2), ("Porta Nigra", 1400, 1205, 2), ("Trierer Dom", 1385, 965, 2),
-        ("Hauptmarkt", 1190, 985, 1.9), ("Konstantinbasilika", 1350, 665, 1.9), ("Palastgarten", 1340, 430, 2),
-        ("Kaiserthermen", 1215, 262, 2)]),
-    # the LiDAR was flown at low tide: the water is raised to a middle tide, which fills the channels
-    "mont-saint-michel": dict(source="france", title="Mont-Saint-Michel", subtitle="Normandy, France", bounds=(367400, 6846400, 368150, 6847080),
-                              px=6, water=3.2, high_tide=6.5, walls=25, terraces=[(367680, 6846755, 367830, 6846870)], labels=[
-        ("Baie du Mont-Saint-Michel", 545, 640, 2.8), ("Couesnon", 205, 225, 2.8), ("Abbaye", 365, 358, 2.6), ("Tour Gabriel", 188, 362, 1.9),
-        ("Passerelle", 478, 130, 2)]),
-    "san-juan": dict(source="puerto_rico", title="Old San Juan", subtitle="Puerto Rico", bounds=(232440, 269250, 234300, 270940),
-                     water=0.8, high_tide=1.2, islands=400, ships=[(234170, 269520, 234245, 269775)], walls=True, steep="stone", labels=[
-        ("Atlantic Ocean", 1230, 1440, 2.8), ("San Juan Bay", 300, 420, 2.8), ("El Morro", 250, 1470, 2.2), ("La Perla", 1140, 1195, 2),
-        ("Castillo San Cristóbal", 1610, 1115, 1.9), ("La Fortaleza", 560, 560, 1.9), ("Catedral", 898, 735, 1.7)]),
-    "manhattan": dict(source="new_york", title="Lower Manhattan", subtitle="New York City, USA", bounds=(298330, 59280, 299930, 60740),
-                      water=0.3, high_tide=0.5, tapered=[(298886, 60668, 57)],
-                      look=dict(exaggeration=0.6, sun_altitude=52), labels=[
-        ("Hudson River", 112, 185, 2.4), ("East River", 1330, 230, 2.6), ("The Battery", 330, 225, 2.2), ("One World Trade Center", 500, 1345, 1.8),
-        ("9/11 Memorial", 555, 1170, 1.8), ("Wall Street", 860, 660, 1.8), ("Pier 17", 1505, 392, 1.7)]),
-    "alcatraz": dict(source="san_francisco", title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550450, 4186458, 551080, 4187030),
-                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock",
-                     areas=[("pedestrian", [(550681, 4186807), (550688, 4186815), (550707, 4186822), (550712, 4186815), (550726, 4186801), (550735, 4186788), (550751, 4186755), (550746, 4186755), (550726, 4186749.5), (550721, 4186751)])],  # recreation yard
-                     labels=[
-        ("San Francisco Bay", 120, 90, 3), ("Main Prison", 337, 280, 2.2), ("Recreation Yard", 262, 330, 1.7), ("Lighthouse", 392, 215, 1.7),
-        ("Dock", 535, 300, 1.9), ("Parade Ground", 462, 196, 1.7), ("Water Tower", 247, 410, 1.7)]),
-    "himeji": dict(source="hyogo", title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
-                   look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
-        "ground": "#f8f0d0", "town": "#f8efdb", "field": "#dbe99a", "grass": "#b4dc74", "wood": "#8fc862", "pitch": "#86c667", "court": "#e6b896",
-        "play": "#f3dca6", "parking": "#ece6da", "yard": "#ece2cc", "rock": "#d6cbb4", "water": "#7ecfca", "casing": "#bba98a",
-        "primary": "#f7cd84", "secondary": "#fbe3a8", "minor": "#fffaee", "pedestrian": "#f7e3cf", "path": "#d9bd8b", "contour": "#cfa26b", "deck": "#e4dac6",
-        "vegetation": "#62ae52", "building": "#6d97b3", "stone": "#d3c6aa", "keep": "#fbf6ea", "blossom": "#f7b7c9"},
-                   labels=[("Himeji Castle", 560, 240, 2.6), ("Sannomaru", 312, 70, 2), ("Kōko-en", 78, 165, 2), ("Museum of Art", 715, 268, 1.8),
-                           ("Shirotopia Park", 545, 560, 2), ("Inner Moat", 175, 48, 1.8)]),
-    "florence": dict(source="florence", title="Florence", subtitle="Tuscany, Italy", bounds=(680850, 4847850, 682500, 4849450), cars=True,
-                     labels=[
-        ("Arno", 1290, 535, 3.8), ("Duomo", 740, 1218, 2.4), ("Santa Maria Novella", 195, 1375, 1.7), ("San Lorenzo", 560, 1435, 1.7),
-        ("Ponte Vecchio", 375, 775, 1.9), ("Palazzo Vecchio", 850, 808, 1.8), ("Santa Croce", 1185, 848, 1.9), ("Palazzo Pitti", 235, 440, 1.8),
-        ("Giardino di Boboli", 225, 195, 2.2), ("Piazzale Michelangelo", 1465, 190, 1.7)]),
-    "edinburgh": dict(source="scotland", title="Edinburgh", subtitle="Scotland",
-                      bounds=(324800, 672300, 327800, 674850), px=2, contours=5, cars=True,
-                      stone=[(326301, 674155), (325586, 673902), (326256, 674113)],  # Scott, Nelson and National monuments
-                      labels=[
-        ("Edinburgh Castle", 358, 1045, 1.8), ("St Giles' Cathedral", 985, 1222, 1.5), ("Princes Street Gardens", 340, 1467, 1.5),
-        ("New Town", 385, 1800, 2.2), ("Calton Hill", 1475, 1975, 1.9), ("Holyrood Palace", 2333, 1690, 1.7),
-        ("Salisbury Crags", 2225, 985, 2.1), ("Arthur's Seat", 2725, 480, 2.3), ("The Meadows", 1067, 350, 1.9)]),
-    "gstaad": dict(source="swiss_rasters", title="Gstaad", subtitle="Bernese Oberland, Switzerland",
-                   bounds=(2586400, 1145000, 2589150, 1147500), px=2, contours=5, cars=True, labels=[
-                       ("Gstaad", 1960, 2030, 3), ("Gstaad Palace", 2170, 1810, 1.8), ("Eggli", 310, 680, 2.8), ("Saane", 1450, 1900, 2.2)]),
-    "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
-                 bounds=(2600700, 1199100, 2601800, 1200100), cars=True, labels=[
-        ("Aare", 480, 262, 4), ("Münster", 290, 468, 2.4, "se"), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 726, 647, 2.2, "ne"),
-        ("Untertorbrücke", 820, 712, 2.2, "ne"), ("Bärengraben", 898, 560, 2.2, "se"), ("Rosengarten", 975, 955, 2.4)]),
-    # Spanish tiles are named by their left and top edge in km: PNOA_<year>_<region>_306-4068_...
-    "ronda": dict(source="spain", title="Ronda", subtitle="Andalucía, Spain",  # tiles 306-4068 and 306-4069
-                  bounds=(306000, 4067600, 307000, 4068600)),
-    "toledo": dict(source="spain", title="Toledo", subtitle="Castilla-La Mancha, Spain",  # tiles 412-4412 and 412-4413
-                   bounds=(412000, 4411700, 413000, 4412700)),
-}
-
 PX = 4  # output pixels per metre, or px in PLACES
 
 COLOURS = {
@@ -218,7 +51,6 @@ COLOURS = {
     "pontoon": "#b9ab94",
 }
 HULLS = ("#ffffff", "#2f5d8c", "#ffffff", "#c8443c", "#ffffff", "#2c8c8a", "#f2c14e", "#ffffff", "#1f3a5f")
-CARS = ("#fbfbfb", "#b9bec4", "#5b6068", "#fbfbfb", "#3f6ea5", "#33363b", "#c4453c", "#b9bec4", "#e8e4da")
 # OSM land cover: colour of the ground for each tag. Large areas are painted first, so small ones stay visible.
 LAND = {
     "landuse": {
@@ -716,6 +548,64 @@ def climb(h):
         to = further
 
 
+def plant(tree, summits, canopy, ground, rng):
+    """Trees and bushes for Blender as rows of x, y (metres from the bottom left), ground, height, radius and tree number."""
+    rows_, cols_ = tree.shape
+    number = np.arange(len(summits))
+    at = np.c_[np.divmod(summits, cols_)]
+    radius = np.sqrt(np.bincount(tree[tree >= 0], minlength=len(summits)) / np.pi) / PX
+    # crowns wider than 14 m are mostly several trees that the LiDAR blurs together
+    windows = find_objects(tree + 1)
+    big = np.flatnonzero(radius > 7)
+    for k in big:
+        inside = np.argwhere(tree[windows[k]] == k).astype(float)
+        count = max(2, round((radius[k] / 5) ** 2))
+        centres = kmeans2(inside, inside[rng.choice(len(inside), count, replace=False)], minit="matrix")[0]
+        at = np.r_[at, np.round(centres + [w.start for w in windows[k]]).astype(int)]
+        radius = np.r_[radius, np.full(count, radius[k] / np.sqrt(count))]
+        number = np.r_[number, np.full(count, k)]
+    keep = ~np.isin(np.arange(len(at)), big) & (canopy[at[:, 0], at[:, 1]] > 1.5) & (radius > 0.7)
+    at, radius, number = at[keep], radius[keep], number[keep]
+    # bushes where no crown reaches
+    free = tree >= 0
+    if len(at):
+        circles = ((Point(j, i).buffer(r * PX), 1) for (i, j), r in zip(at, radius))
+        free &= rasterize(circles, out_shape=tree.shape) == 0
+    step = 1.8 * PX
+    spots = np.stack(np.meshgrid(np.arange(0, rows_, step), np.arange(0, cols_, step), indexing="ij"), -1).reshape(-1, 2)
+    spots = (spots + rng.uniform(0, step, spots.shape)).astype(int)
+    spots = spots[(spots < tree.shape).all(1)]
+    spots = spots[free[spots[:, 0], spots[:, 1]]]
+    heights = np.r_[canopy[at[:, 0], at[:, 1]], np.clip(canopy[spots[:, 0], spots[:, 1]], 0.8, 4)]
+    at, number = np.r_[at, spots], np.r_[number, tree[spots[:, 0], spots[:, 1]]]
+    radius = np.r_[radius, rng.uniform(0.9, 1.5, len(spots))]
+    return np.c_[at[:, 1] / PX, (rows_ - at[:, 0]) / PX, ground[at[:, 0], at[:, 1]], heights, radius, number]
+
+
+def read_models(url, folder, bounds):
+    """Roof and wall triangles of swissBUILDINGS3D in metres from the bottom left, and the outline of the roofs."""
+    from osgeo import ogr
+    ogr.UseExceptions()
+    path = os.path.join(folder, "input", os.path.basename(url))
+    if not os.path.exists(path):
+        r = requests.get(url, timeout=600)
+        r.raise_for_status()
+        with open(path, "wb") as f:
+            f.write(r.content)
+    data = ogr.Open(path)
+    parts = []
+    for name in ("Roof_solid", "Wall"):
+        layer = data.GetLayerByName(name)
+        layer.SetSpatialFilterRect(*bounds)
+        features = list(layer)  # their shapes are only valid as long as they live
+        shapes_ = [feature.GetGeometryRef() for feature in features]
+        parts.append(np.array([g.GetGeometryRef(i).GetGeometryRef(0).GetPoints()[:3] for g in shapes_ for i in range(g.GetGeometryCount())]))
+    roofs, walls = parts
+    outline = unary_union([t for t in map(Polygon, roofs[:, :, :2]) if t.area > 0.01])
+    corner = (bounds[0], bounds[1], 0)
+    return roofs - corner, walls - corner, outline
+
+
 def flow_ripples(water, banks, rng):
     """Streaks along the banks, about -1 to 1: noise averaged along the direction of the nearest banks."""
     # bank direction, on a 1 m grid. Doubled angles, so that opposite directions add up instead of cancelling
@@ -983,7 +873,15 @@ def main():
         small = (np.bincount(lab.ravel()) <= 6)[lab] & (lab > 0) & ~burn(yards, coarse=True)
         dsm = np.where(binary_dilation(small) & (height < 1.5), dtm, dsm)
 
-    m_building, m_deck = burn(buildings), burn(decks)
+    m_building = burn(buildings)
+    # bridges are wider than their OSM line: add what lies beside it at the same height, with a clean edge
+    m_deck, deck, top = burn(decks), burn(decks, coarse=True), dsm
+    if (deck & (height > 2)).any():
+        i, j = distance_transform_edt(~(deck & (height > 2)), return_distances=False, return_indices=True)
+        beside = burn([g.buffer(6) for g in decks], coarse=True) & (height > 2) & (np.abs(dsm - dsm[i, j]) < 1.5)
+        deck |= beside & ~green & ~burn([g.buffer(1) for g in buildings + stone], coarse=True)
+        m_deck |= (gaussian_filter(upsample(deck, f), PX) > 0.5) & ~vegetation & ~m_building
+        top = median_filter(dsm[i, j], 2 * round(2 / cell) + 1)  # without cars, lamps and railings
     # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
     walls = burn([g.buffer(3.5) for g in stone], coarse=True) & (height > 2.5) | forts
     m_stone = burn(stone) | ((upsample(walls, f) > 0.5) & ~vegetation & ~m_building & ~m_deck)
@@ -994,6 +892,7 @@ def main():
     ground = upsample(dtm, f)
     skirt = burn([g.buffer(1.5) for g in stone + buildings])
     skirt |= burn([g.buffer(3.5) for g in stone + buildings]) & (upsample(height, f) > 1)  # what sticks out of the outlines
+    skirt |= (distance_transform_edt(~m_deck) < 4 * PX) & (upsample(height, f) > 1) & ~m_building & ~m_stone
     skirt &= ~vegetation & ~m_deck
     z[skirt] = ground[skirt]
     # treetop pixels that the noise filter took off the edge of the trees
@@ -1004,7 +903,8 @@ def main():
     z[parked] = ground[parked]
     m_pitch = burn(pitches)
     z[m_pitch] = ground[m_pitch]
-    for mask, geoms in ((m_deck, decks), (m_building, buildings), (m_stone, stone)):
+    z[m_deck] = flat_top(top, deck & (height > 2), f)[m_deck]
+    for mask, geoms in ((m_building, buildings), (m_stone, stone)):
         z[mask] = flat_top(dsm, (burn(geoms, coarse=True) & (height > 2)) | (walls if geoms is stone else False), f)[mask]
     if place.get("walls") or ruined:
         above = upsample(height, f)
@@ -1055,13 +955,9 @@ def main():
             for g, _, h in parts:
                 at, m = stamp(g)
                 z[at][m] = level + h
-    car_parts = [[rectangle(m, a, 4.4, 1.9), rectangle(m - 0.2 * a, a, 2.7, 1.7), rectangle(m - 0.3 * a, a, 1.5, 1.5)] for m, a in cars]
     if cars:
         cleared = burn(parks) & ~vegetation & ~m_building & ~m_stone & ~m_deck & (upsample(height, f) < 3)
         z[cleared] = ground[cleared]
-        for i, h in enumerate((0.9, 1.4, 1.5)):  # body, windows, roof
-            m = burn([p[i] for p in car_parts])
-            z[m] = ground[m] + h
 
     rng = np.random.default_rng(1)
     # single trees: the treetops of the smoothed canopy, and what slopes up to them
@@ -1073,12 +969,44 @@ def main():
     n_trees = len(summits)
     print(n_trees, "trees")
 
-    def dome(mask, metres):  # 0 at the edge of the mask, rounding up to 1
-        return np.sqrt(1 - (1 - np.minimum(distance_transform_edt(mask) / PX / metres, 1)) ** 2)
-    gaps = maximum_filter(tree, 3) != minimum_filter(tree, 3)
-    canopy *= 0.35 + 0.65 * dome(vegetation | m_building | m_stone, 1.5)  # no black gap along walls
-    canopy -= np.minimum(0.2 * canopy, 0.7) * (1 - dome(~gaps, 1.2))  # shallow: deeper gaps look like black outlines
-    z[crowns] = (ground + canopy)[crowns]
+    # the trees themselves are models: below them only a soft, dark understorey without holes
+    trees_out = plant(tree, summits, canopy, ground, rng)
+    share = np.maximum(gaussian_filter(crowns.astype("float32"), 1.5 * PX), 1e-3)
+    under = 0.6 * gaussian_filter(np.where(crowns, canopy, 0), 1.5 * PX) / share * np.minimum(share * 1.3, 1)
+    z[crowns] = (ground + under)[crowns]
+
+    surface, roofs, walls = upsample(dsm, f), np.empty((0, 3, 3)), np.empty((0, 3, 3))
+    m_solid = np.zeros(fine_shape, bool)
+    if place.get("models"):
+        roofs, walls, outline = read_models(place["models"], out, bounds)
+        m_solid = burn([outline]) & ~m_deck
+        # what the models lack: thin rims are only outlines that differ, wider parts keep their LiDAR roof
+        rest = m_building & ~m_deck & ~m_solid
+        wide = rest & (distance_transform_edt(~(distance_transform_edt(rest) > 1.2 * PX)) < 1.8 * PX)
+        off = m_solid | (rest & ~wide)
+        z[off] = ground[off]
+        m_building = (m_building & ~off) | m_solid
+        # dormers and chimneys: the LiDAR just below the model, so that only what is higher pokes through
+        inner = distance_transform_edt(m_solid) > 0.9 * PX
+        z[inner] = np.maximum(surface[inner] - 0.45, ground[inner])
+    # small courtyards and slits between houses would be black wells: never deeper than 4 m below the roofs around them
+    lab, _ = label(~m_building)
+    small = (np.bincount(lab.ravel()) < 250 * PX ** 2)[lab]
+    slits = distance_transform_edt(distance_transform_edt(~m_building) < 2.5 * PX) > 2.5 * PX
+    wells = (small | slits) & ~(m_building | m_roads | m_deck | m_stone | water | vegetation)
+    near = np.maximum(gaussian_filter(m_building.astype("float32"), 3 * PX), 1e-3)
+    level = gaussian_filter(np.where(m_building, surface, 0), 3 * PX) / near
+    z[wells] = np.maximum(ground, np.minimum(np.maximum(surface, level - 4), level))[wells]
+    own = m_building & ~m_solid  # the same for narrow shafts inside an outline
+    closed = minimum_filter(maximum_filter(z, 6 * PX + 1), 6 * PX + 1)
+    z[own] = np.maximum(z, closed - 4)[own]
+    if place.get("models"):
+        m_building |= wells & (upsample(height, f) > 2.5)
+        wells &= ~m_building
+    holes, count = label(m_building & ~m_solid & (surface > ground + 3) & (z < ground + 1.5))
+    for k in np.flatnonzero(np.bincount(holes.ravel())[1:] > 4 * PX ** 2):
+        rows, cols = find_objects(holes)[k]
+        print(f"CHECK: hole in a roof at {cols.start / PX:.0f}, {(fine_shape[0] - rows.start) / PX:.0f}")
 
     if "ground" in place:  # streams under trees would be black: lift them almost to the treetops
         z[water] += gaussian_filter(canopy, 3 * PX)[water]
@@ -1163,19 +1091,17 @@ def main():
     paint(vegetation, "vegetation")
     # each tree its own green: lighter or darker, warmer or cooler
     light, warm = rng.uniform(-0.17, 0.17, n_trees), rng.uniform(-0.12, 0.12, n_trees)
-    light, warm = light[tree[vegetation]], warm[tree[vegetation]]
-    tint = np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
-    colour[vegetation] = np.clip(colour[vegetation] * tint, 0, 255).astype("uint8")
+    def rgb(name):
+        return np.array([int(COLOURS[name][i:i + 2], 16) for i in (1, 3, 5)])
+    leaves = rgb("vegetation") * np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
+    colour[vegetation] = np.clip(colour[vegetation] * (0.72, 0.82, 0.72), 0, 255).astype("uint8")  # dark below the trees
     if "blossom" in place:  # cherry trees: a share of the small trees in parks, invented
         park = burn([g for t, g in osm if t.get("leisure") in ("park", "garden") and g.area]).ravel()[summits]
         pink = park & (canopy.ravel()[summits] < 9) & (rng.random(n_trees) < place["blossom"])
-        chosen = vegetation.copy()
-        chosen[vegetation] = pink[tree[vegetation]]
-        paint(chosen, "blossom")
-        shade = 1 + 0.6 * rng.uniform(-0.17, 0.17, n_trees)[tree[chosen]]
-        colour[chosen] = np.clip(colour[chosen] * shade[:, None], 0, 255).astype("uint8")
+        leaves[pink] = rgb("blossom") * (1 + 0.6 * light[pink, None])
     paint(m_deck, "deck")
     paint_transport(m_deck)  # again, for what runs over the bridges
+    paint(wells, "yard")
     paint(m_building, "building")
     paint(m_building & burn(stone_built), "stone")
     paint(m_stone, "stone")
@@ -1195,10 +1121,6 @@ def main():
     for i, (body, head) in enumerate(sheep_parts):
         paint_hex(head, "#3b342e")
         paint_hex(body, "#4a413a" if i == 7 else "#fffdf6")  # one black sheep
-    for i, (body, windows, roof) in enumerate(car_parts):
-        for part, value in ((body, CARS[i % len(CARS)]), (windows, "#3a444d"), (roof, CARS[i % len(CARS)])):
-            paint_hex(part, value)
-
     assert np.isfinite(z).all() and z.min() >= dsm.min() - 1 and z.max() <= dsm.max() + 1, "bad heights"
     assert m_building.any() and vegetation.any(), "no buildings or no vegetation found"
     with open(os.path.join(out, "px.txt"), "w") as f:  # for render_map.py
@@ -1209,6 +1131,10 @@ def main():
                        count=1, dtype="float32", crs=source["crs"], transform=fine_tf) as dst:
         dst.write(z.astype("float32"), 1)
     Image.fromarray(colour).save(os.path.join(out, "colour.png"))
+    Image.fromarray(open_water.astype("uint8") * 255).save(os.path.join(out, "water.png"))
+    cars = [(x, y, ground[int((fine_shape[0] / PX - y) * PX), int(x * PX)], np.arctan2(a[1], a[0])) for (x, y), a in ((m - bounds[:2], a) for m, a in cars)]
+    np.savez(os.path.join(out, "objects.npz"), trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
+             cars=np.reshape(cars, (-1, 4)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
     print(f"{name}: {fine_shape[1]}x{fine_shape[0]} px, height {z.min():.1f} to {z.max():.1f} m, "
           f"buildings {m_building.mean():.1%}, vegetation {vegetation.mean():.1%}, water {water.mean():.1%}")
 

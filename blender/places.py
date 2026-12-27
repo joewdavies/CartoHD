@@ -1,0 +1,195 @@
+"""Where the LiDAR comes from, and what is special about each place."""
+import os
+
+OSM_CREDIT = "Map data © OpenStreetMap contributors."
+BUILDINGS_CREDIT = "Some buildings: Microsoft (ODbL), via Overture Maps."
+# cogs: national surface and terrain models, only the needed window is downloaded. OSM gives the buildings.
+# otherwise: classified point clouds, where buildings and vegetation come from the LiDAR like in CartoHD.
+EA = "https://environment.data.gov.uk/spatialdata/{}/wcs?service=WCS&version=2.0.1&request=GetCoverage&format=image/tiff&CoverageId={}"
+IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff&LAYERS=IGNF_LIDAR-HD_{}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93"
+SCOT = "https://srsp-open-data.s3.eu-west-2.amazonaws.com/lidar/phase-5/{}/27700/gridded/{}_50CM_{}_PHASE5.tif"
+USGS = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{}/ept.json"
+SOURCES = {
+    "wales": dict(crs=27700, cell=1, cogs={
+        "dsm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dsm_32bit_cog.tif",
+        "dtm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dtm_32bit_cog.tif"},
+        credit="LiDAR: Welsh Government and Natural Resources Wales, via DataMapWales, Open Government Licence."),
+    # a web service instead of a file: it cuts out the area itself
+    "england": dict(crs=27700, cell=1, cogs={
+        "dsm": EA.format("lidar-composite-digital-surface-model-first-return-dsm-1m", "df4e3ec3-315e-48aa-aaaf-b5ae74d7b2bb__Lidar_Composite_Elevation_FZ_DSM_1m"),
+        "dtm": EA.format("lidar-composite-digital-terrain-model-dtm-1m", "13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m")},
+        credit="LiDAR: © Environment Agency, Open Government Licence."),
+    # 5 km tiles around Edinburgh, the other phases of the survey have the rest of the country
+    "scotland": dict(crs=27700, cell=0.5, cogs={k: [SCOT.format(k, t, k.upper()) for t in ("NT27SW", "NT27SE")] for k in ("dsm", "dtm")},
+        credit="LiDAR: © Crown copyright Scottish Government, SEPA and Scottish Water, Open Government Licence."),
+    "france": dict(crs=2154, cell=0.5, cogs={"dsm": IGN.format("MNS"), "dtm": IGN.format("MNT")},
+        credit="LiDAR HD: © IGN, Licence Ouverte 2.0."),
+    # 1 km tiles, named after their lower-left corner
+    "rhineland": dict(crs=25832, cell=1, cogs={
+        "dsm": "https://geobasis-rlp.de/data/dom1/current/tif/dom1_32_{}_{}_1_rp_2025.tif",
+        "dtm": "https://geobasis-rlp.de/data/dgm1/current/tif/dgm1_32_{}_{}_1_rp_2025.tif"},
+        credit="LiDAR: © GeoBasis-DE / LVermGeoRP (2025), dl-de/by-2-0, www.lvermgeo.rlp.de [modified]."),
+    # 500 m tiles inside one big zip, read without downloading all of it
+    "florence": dict(crs=6707, cell=0.5, tile=500, cogs={
+        "dsm": "https://datigis.comune.fi.it/grid/MDS_LIDAR_2023_ASCII.zip/32_{}_{}.ASC",
+        "dtm": "https://datigis.comune.fi.it/grid/MDT_LIDAR_2023_ASCII.zip/32_{}_{}.ASC"},
+        credit="LiDAR 2023: Comune di Firenze, CC-BY 4.0."),
+    "luxembourg": dict(crs=2169, cell=0.5, cogs={
+        "dsm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNS_Lidar2024.tif",
+        "dtm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNT_Lidar2024.tif"},
+        credit="LiDAR 2024: Administration du cadastre et de la topographie, Luxembourg (CC0)."),
+    "switzerland": dict(crs=2056, cell=0.5, stac="https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d/items",
+        credit="LiDAR: swissSURFACE3D, buildings: swissBUILDINGS3D, © swisstopo."),
+    # the same as height maps: lighter for large areas, but without point classes
+    "swiss_rasters": dict(crs=2056, cell=0.5, cogs={
+        "dsm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d-raster/items",
+        "dtm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"},
+        credit="LiDAR: swissSURFACE3D, swissALTI3D, © swisstopo."),
+    # ept: point clouds of the USGS (https://usgs.entwine.io), without classes for buildings and trees: those are found as with cogs
+    "puerto_rico": dict(crs=32161, cell=0.5, ept=USGS.format("USGS_LPC_PR_PRVI_E_2018"), credit="LiDAR 2018: USGS 3D Elevation Program."),
+    "new_york": dict(crs=32118, cell=0.5, ept=USGS.format("NY_NewYorkCity"), credit="LiDAR: USGS 3D Elevation Program."),
+    "san_francisco": dict(crs=32610, cell=0.5, ept=USGS.format("CA_SanFrancisco_1_B23"), credit="LiDAR 2023: USGS 3D Elevation Program."),
+    # text files in zips, one of them for each sheet
+    "hyogo": dict(crs=6673, cell=0.5, cogs={k: "https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/" + n + "/TXT/05/OE/28/05OE28.zip"
+                                            for k, n in (("dsm", "DSM"), ("dtm", "DEM"))},
+        credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0)."),
+    # the Spanish site asks for a human: download the tiles by hand into tmp/<place>/input
+    "spain": dict(crs=25830, cell=0.5, credit="LiDAR: PNOA-LiDAR, CC-BY 4.0 scne.es."),
+}
+
+# bounds are xmin, ymin, xmax, ymax in whole metres, in the CRS of the source.
+# Only by the sea: water is the height (m) of its surface when the LiDAR was flown, and high_tide the ground
+# height below which land joined to it is tidal sand. Elsewhere water comes from OSM.
+# boats: draw boat-sized objects on the water, the sand and in the boatyards as boats. cars: same in the car parks.
+# Luxembourg has no cars to find: its surface model comes without them.
+# not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
+# labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
+# For a point instead of an area: its exact spot, and the side for the name ("ne", "se", "sw" or "nw").
+# cranes: remove construction cranes from a classified point cloud.
+# not_hedges: boxes. sheep: how many to scatter in each field, invented and drawn larger than life.
+# ground: land colour where OSM maps nothing, such as "field" in farmland.
+# px: output pixels per metre, less for a large area. contours: metres between two contours.
+# walls: draw the lines of old city walls too, not only their outlines. For thick ones over 6 m: the height (m) of the highest.
+# "all": also ordinary walls.
+# terraces: boxes around buildings on a steep hill, whose courtyards the ground model cuts through.
+# stone: a point inside each building to draw in stone like the city walls, such as monuments.
+# look: light and relief for render_map.py. colours: other colours for this place. steep: colour of ramparts and cliffs.
+# blossom: share of the small trees in parks to draw as cherry trees in flower, invented.
+# tapered: glass towers that get narrower, as (x, y, height of the podium): the laser misses their sloping sides.
+# ships: boxes to clear.
+# areas: ground that OSM does not map, as (colour, outline).
+# islands: smallest size (m²) of a real one in the sea, for point clouds with waves in them.
+# models: Swiss 3D buildings (swissBUILDINGS3D) for clean roofs. closeups: middle of each detail image, in metres like the labels.
+# basins: water that neither finds, as (highest water level, outline).
+PLACES = {
+    "conwy": dict(source="wales", closeups={"castle-bridges": (764, 426), "walled-town": (463, 553), "sands": (828, 800)},
+                     title="Conwy", subtitle="Conwy County, Wales",
+                  bounds=(277650, 377050, 278750, 378050), labels=[
+        ("River Conwy", 715, 765, 3.6), ("Conwy Castle", 728, 399, 2.4, "se"), ("Suspension Bridge", 894, 463, 2.2, "ne"),
+        ("Town Walls", 250, 570, 2.2), ("The Quay", 655, 610, 2.2)], stone=[(278429, 377461)], water=-2.25, high_tide=3.5, boats=True, cars=True,
+                  not_boats=[(278385, 377530, 278450, 377560), (278550, 377560, 278580, 377585), (278660, 377530, 278685, 377550), (278335, 377565, 278350, 377580), (278190, 377315, 278210, 377335), (278515, 377295, 278530, 377325), (278395, 377390, 278415, 377405), (278170, 377770, 278190, 377785)]),
+    "caernarfon": dict(source="wales", closeups={"castle": (488, 466), "harbour": (498, 800), "hill": (298, 202)},
+                     title="Caernarfon", subtitle="Gwynedd, Wales",
+                       bounds=(247300, 362200, 248400, 363200), labels=[
+        ("Menai Strait", 190, 880, 3.8), ("Afon Seiont", 700, 245, 2.6), ("Caernarfon Castle", 487, 463, 2.4, "sw"),
+        ("Victoria Dock", 530, 905, 2.2), ("Y Maes", 640, 470, 2.2)], water=-2.0, high_tide=2.5, boats=True, cars=True,
+                       not_boats=[(247705, 362980, 247720, 363030), (247695, 362820, 247705, 362840), (247615, 362570, 247660, 362645), (247915, 362395, 247965, 362435), (247965, 362355, 248000, 362385), (248010, 362320, 248065, 362360), (248065, 362200, 248090, 362290)],
+                       boatyards=[[(247918, 362550), (247931, 362560), (247968, 362539), (247956, 362522)]], basins=[
+        (4.1, [(247780, 363130), (247840, 363192), (247960, 363192), (247960, 363130), (247800, 362975), (247725, 363005), (247722, 363040)]),
+        (-1.5, [(247625, 362730), (247665, 362730), (247675, 362640), (247700, 362590), (247620, 362590)]),
+        (0.6, [(247600, 362630), (247700, 362630), (247820, 362600), (247900, 362560), (248020, 362480), (248150, 362370),
+               (248230, 362300), (248230, 362200), (248020, 362200), (248020, 362330), (247900, 362430),
+               (247760, 362480), (247620, 362500)])]),
+    "cardiff": dict(source="wales", closeups={"stadium": (370, 200), "castle": (470, 652), "arcades": (741, 402)},
+                     title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950), labels=[
+        ("River Taff", 110, 650, 2.8), ("Bute Park", 300, 770, 2.6), ("Cardiff Castle", 475, 643, 2.4, "ne"),
+        ("Arms Park", 300, 335, 2.2), ("Principality Stadium", 367, 192, 2.4, "se")], cars=True),
+    "luxembourg": dict(source="luxembourg", closeups={"alzette": (848, 616), "old-town": (502, 587), "petrusse": (200, 294)},
+                     title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550),
+                       labels=[
+        ("Alzette", 800, 850, 3), ("Pétrusse", 410, 215, 3), ("Bock", 895, 712, 2.4, "ne"), ("Grund", 760, 400, 2.4),
+        ("Place Guillaume II", 409, 560, 2.2, "sw"), ("Palais Grand-Ducal", 552, 596, 2.2, "ne")]),
+    "exeter": dict(source="england", closeups={"cathedral": (562, 650), "quay": (450, 250), "terraces": (900, 200)},
+                     title="Exeter", subtitle="Devon, England", bounds=(291550, 91900, 292650, 92900), cars=True, walls=True,
+                   labels=[
+        ("River Exe", 270, 72, 3.4), ("Exeter Cathedral", 558, 649, 2.4, "nw"), ("The Quay", 500, 205, 2.2),
+        ("Southernhay", 800, 660, 2.2), ("Princesshay", 655, 800, 2.2)]),
+    "lyon": dict(source="france", closeups={"cathedral": (483, 495), "fourviere": (200, 660), "bellecour": (825, 200)},
+                     title="Lyon", subtitle="Vieux Lyon, France", bounds=(841550, 6519050, 842650, 6520050), cars=True, labels=[
+        ("Saône", 705, 690, 3.4), ("Fourvière", 126, 705, 2.4, "se"), ("Vieux Lyon", 500, 850, 2.4), ("Cathédrale Saint-Jean", 482, 493, 2.2, "nw"),
+        ("Place Bellecour", 865, 190, 2.4), ("Saint-Nizier", 960, 951, 2.2, "sw")]),
+    "trier": dict(source="rhineland", closeups={"kaiserthermen": (1250, 267), "roemerbruecke": (267, 450), "dom": (1383, 850)},
+                     title="Trier", subtitle="Rheinland-Pfalz, Germany", bounds=(328900, 5513300, 330550, 5514800), px=3,
+                  cars=True, labels=[
+        ("Mosel", 200, 850, 2.8), ("Römerbrücke", 145, 447, 2, "se"), ("Porta Nigra", 1407, 1250, 2, "nw"), ("Trierer Dom", 1385, 965, 2),
+        ("Hauptmarkt", 1221, 970, 1.9, "sw"), ("Konstantinbasilika", 1355, 582, 1.9, "sw"), ("Palastgarten", 1340, 430, 2),
+        ("Kaiserthermen", 1227, 192, 2, "nw")]),
+    # the LiDAR was flown at low tide: the water is raised to a middle tide, which fills the channels
+    "mont-saint-michel": dict(source="france", closeups={"abbey": (360, 410), "ramparts": (450, 363)},
+                     title="Mont-Saint-Michel", subtitle="Normandy, France", bounds=(367400, 6846400, 368150, 6847080),
+                              px=6, water=3.2, high_tide=6.5, walls=25, terraces=[(367680, 6846755, 367830, 6846870)], labels=[
+        ("Baie du Mont-Saint-Michel", 545, 640, 2.8), ("Couesnon", 205, 225, 2.8), ("Abbaye", 356, 410, 2.6, "ne"), ("Tour Gabriel", 253, 361, 1.9, "sw"),
+        ("Passerelle", 411, 127, 2, "se")]),
+    "san-juan": dict(source="puerto_rico", closeups={"el-morro": (288, 1352), "old-town": (900, 778), "san-cristobal": (1600, 965)},
+                     title="Old San Juan", subtitle="Puerto Rico", bounds=(232440, 269250, 234300, 270940),
+                     water=0.8, high_tide=1.2, islands=400, ships=[(234170, 269520, 234245, 269775)], walls=True, steep="stone", labels=[
+        ("Atlantic Ocean", 1230, 1440, 2.8), ("San Juan Bay", 300, 420, 2.8), ("El Morro", 208, 1338, 2.2, "ne"), ("La Perla", 1140, 1195, 2),
+        ("Castillo San Cristóbal", 1638, 957, 1.9, "nw"), ("La Fortaleza", 560, 560, 1.9), ("Catedral", 897, 770, 1.7, "se")]),
+    "manhattan": dict(source="new_york", closeups={"world-trade-center": (575, 1248), "battery": (250, 285), "wall-street": (875, 735)},
+                     title="Lower Manhattan", subtitle="New York City, USA", bounds=(298330, 59280, 299930, 60740),
+                      water=0.3, high_tide=0.5, tapered=[(298886, 60668, 57)],
+                      look=dict(exaggeration=0.6, sun_altitude=52), labels=[
+        ("Hudson River", 112, 185, 2.4), ("East River", 1330, 230, 2.6), ("The Battery", 330, 225, 2.2), ("One World Trade Center", 556, 1388, 1.8, "sw"),
+        ("9/11 Memorial", 555, 1170, 1.8), ("Wall Street", 860, 660, 1.8), ("Pier 17", 1505, 392, 1.7)]),
+    "alcatraz": dict(source="san_francisco", closeups={"prison": (333, 279), "dock": (483, 255)},
+                     title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550450, 4186458, 551080, 4187030),
+                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock",
+                     areas=[("pedestrian", [(550681, 4186807), (550688, 4186815), (550707, 4186822), (550712, 4186815), (550726, 4186801), (550735, 4186788), (550751, 4186755), (550746, 4186755), (550726, 4186749.5), (550721, 4186751)])],  # recreation yard
+                     labels=[
+        ("San Francisco Bay", 120, 90, 3), ("Main Prison", 334, 278, 2.2, "ne"), ("Recreation Yard", 262, 326, 1.7, "sw"), ("Lighthouse", 391, 237, 1.7, "sw"),
+        ("Dock", 535, 300, 1.9), ("Parade Ground", 476, 193, 1.7, "sw"), ("Water Tower", 246, 382, 1.7, "ne")]),
+    "himeji": dict(source="hyogo", closeups={"castle": (450, 308), "blossom": (250, 150), "moat": (150, 367)},
+                     title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
+                   look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
+        "ground": "#f8f0d0", "town": "#f8efdb", "field": "#dbe99a", "grass": "#b4dc74", "wood": "#8fc862", "pitch": "#86c667", "court": "#e6b896",
+        "play": "#f3dca6", "parking": "#ece6da", "yard": "#ece2cc", "rock": "#d6cbb4", "water": "#7ecfca", "casing": "#bba98a",
+        "primary": "#f7cd84", "secondary": "#fbe3a8", "minor": "#fffaee", "pedestrian": "#f7e3cf", "path": "#d9bd8b", "contour": "#cfa26b", "deck": "#e4dac6",
+        "vegetation": "#62ae52", "building": "#6d97b3", "stone": "#d3c6aa", "keep": "#fbf6ea", "blossom": "#f7b7c9"},
+                   labels=[("Himeji Castle", 447, 298, 2.6, "ne"), ("Sannomaru", 312, 70, 2), ("Kōko-en", 78, 165, 2), ("Museum of Art", 715, 268, 1.8),
+                           ("Shirotopia Park", 545, 560, 2), ("Inner Moat", 175, 48, 1.8)]),
+    "florence": dict(source="florence", closeups={"duomo": (750, 1288), "ponte-vecchio": (512, 750), "palazzo-vecchio": (725, 862)},
+                     title="Florence", subtitle="Tuscany, Italy", bounds=(680850, 4847850, 682500, 4849450), cars=True,
+                     labels=[
+        ("Arno", 1290, 535, 3.8), ("Duomo", 759, 1296, 2.4, "ne"), ("Santa Maria Novella", 175, 1453, 1.7, "se"), ("San Lorenzo", 557, 1494, 1.7, "ne"),
+        ("Ponte Vecchio", 500, 726, 1.9, "sw"), ("Palazzo Vecchio", 735, 873, 1.8, "se"), ("Santa Croce", 1185, 848, 1.9), ("Palazzo Pitti", 275, 415, 1.8, "nw"),
+        ("Giardino di Boboli", 225, 195, 2.2), ("Piazzale Michelangelo", 1468, 173, 1.7, "nw")]),
+    "edinburgh": dict(source="scotland", closeups={"castle": (500, 1200), "calton-hill": (1500, 1900)},
+                     title="Edinburgh", subtitle="Scotland",
+                      bounds=(324800, 672300, 327800, 674850), px=2, contours=5, cars=True,
+                      stone=[(326301, 674155), (325586, 673902), (326256, 674113)],  # Scott, Nelson and National monuments
+                      labels=[
+        ("Edinburgh Castle", 332, 1200, 1.8, "se"), ("St Giles' Cathedral", 929, 1279, 1.5, "se"), ("Princes Street Gardens", 340, 1467, 1.5),
+        ("New Town", 385, 1800, 2.2), ("Calton Hill", 1475, 1975, 1.9), ("Holyrood Palace", 2138, 1617, 1.7, "ne"),
+        ("Salisbury Crags", 2225, 985, 2.1), ("Arthur's Seat", 2725, 480, 2.3), ("The Meadows", 1067, 350, 1.9)]),
+    "gstaad": dict(source="swiss_rasters", closeups={"village": (1825, 2025), "palace": (2175, 1925), "eggli": (550, 850)},
+                     title="Gstaad", subtitle="Bernese Oberland, Switzerland",
+                   bounds=(2586400, 1145000, 2589150, 1147500), px=2, contours=5, cars=True, labels=[
+                       ("Gstaad", 1960, 2030, 3), ("Gstaad Palace", 2170, 1810, 1.8), ("Eggli", 310, 680, 2.8), ("Saane", 1450, 1900, 2.2)]),
+    "bern": dict(source="switzerland", closeups={"nydegg": (763, 644), "old-city": (256, 512), "matte": (570, 387)},
+                     title="Bern", subtitle="Old City, Switzerland",
+                 bounds=(2600700, 1199100, 2601800, 1200100), cars=True, models="https://data.geo.admin.ch/ch.swisstopo.swissbuildings3d_3_0/swissbuildings3d_3_0_2021_1166-42/swissbuildings3d_3_0_2021_1166-42_2056_5728.gdb.zip",
+                 labels=[
+        ("Aare", 480, 262, 4), ("Münster", 290, 468, 2.4, "se"), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 726, 647, 2.2, "ne"),
+        ("Untertorbrücke", 820, 712, 2.2, "ne"), ("Bärengraben", 898, 560, 2.2, "se"), ("Rosengarten", 975, 955, 2.4)]),
+    # Spanish tiles are named by their left and top edge in km: PNOA_<year>_<region>_306-4068_...
+    "ronda": dict(source="spain", title="Ronda", subtitle="Andalucía, Spain",  # tiles 306-4068 and 306-4069
+                  bounds=(306000, 4067600, 307000, 4068600)),
+    "toledo": dict(source="spain", title="Toledo", subtitle="Castilla-La Mancha, Spain",  # tiles 412-4412 and 412-4413
+                   bounds=(412000, 4411700, 413000, 4412700)),
+}
+
+# places to keep out of git: tmp is ignored
+private = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp", "private_places.py")
+if os.path.exists(private):
+    with open(private, encoding="utf8") as f:
+        PLACES.update(eval(f.read()))
