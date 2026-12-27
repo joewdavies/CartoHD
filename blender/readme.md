@@ -87,7 +87,7 @@ python prep_map.py conwy
 python layout.py conwy
 ```
 
-- Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `ronda`, `toledo`.
+- Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
@@ -103,6 +103,7 @@ python layout.py conwy
 | Source | Data | Buildings and trees from | Download |
 |---|---|---|---|
 | `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `england` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |
