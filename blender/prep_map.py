@@ -21,7 +21,7 @@ from rasterio.fill import fillnodata
 from rasterio.merge import merge
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
-from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
+from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, find_objects, gaussian_filter, grey_opening, label,
                            maximum_filter, minimum_filter, uniform_filter, zoom)
 from scipy.signal import fftconvolve
 from shapely import STRtree, contains_xy
@@ -81,6 +81,8 @@ SOURCES = {
 # not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
 # labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
 # cranes: remove construction cranes from a classified point cloud.
+# not_hedges: boxes. sheep: how many to scatter in each field, invented and drawn larger than life.
+# ground: land colour where OSM maps nothing, such as "field" in farmland.
 # px: output pixels per metre, less for a large area. contours: metres between two contours.
 # walls: draw the lines of old city walls too, not only their outlines.
 # stone: a point inside each building to draw in stone like the churches, where OSM does not tag it as one.
@@ -143,7 +145,7 @@ COLOURS = {
     "sand": "#ead9ae", "water": "#8fc1d6",
     "casing": "#a5977f", "primary": "#f6b758", "secondary": "#fbdc82", "minor": "#ffffff",
     "pedestrian": "#f3dccb", "path": "#c9ac7c", "rail": "#8d8781", "deck": "#d8d2c6",
-    "contour": "#c08a4a", "vegetation": "#8dbb55", "building": "#ee7440", "stone": "#cdb795",
+    "contour": "#c08a4a", "vegetation": "#8dbb55", "hedge": "#5f8f3c", "building": "#ee7440", "stone": "#cdb795",
     "pontoon": "#b9ab94",
 }
 HULLS = ("#ffffff", "#2f5d8c", "#ffffff", "#c8443c", "#ffffff", "#2c8c8a", "#f2c14e", "#ffffff", "#1f3a5f")
@@ -392,6 +394,32 @@ def find_roofs(dsm, height, where, transform):
             box_ = g.minimum_rotated_rectangle
             found.append((box_ if g.area > 0.65 * box_.area else g.simplify(1.2)).buffer(0.5, join_style="mitre"))
     return found
+
+
+def find_hedges(dsm, dtm):
+    """Field boundaries: long narrow ridges in the surface, even if the LiDAR counts a low bank as ground. For 1 m data."""
+    pad = 20
+    z = np.pad(np.minimum(dsm, dtm + 1.2).astype(float), pad, mode="reflect", reflect_type="odd")
+    z -= gaussian_filter(z, 15)
+    y, x = np.mgrid[-14:15, -14:15]
+    ridge = np.full(z.shape, -9.0)
+    for a in np.radians(np.arange(0, 180, 7.5)):
+        along, across = x * np.cos(a) + y * np.sin(a), y * np.cos(a) - x * np.sin(a)
+
+        def mean(where):
+            return fftconvolve(z, (where / where.sum())[::-1, ::-1], mode="same")
+        whole, middle, sides = np.abs(along) <= 12, np.abs(across) <= 0.8, (np.abs(across) >= 2) & (np.abs(across) <= 3.5)
+        top = mean(whole & middle)
+        rise = [top - mean(whole & sides & (across > 0)), top - mean(whole & sides & (across < 0))]  # not a step
+        rise += [mean(end & middle) - mean(end & sides) for end in (whole & (along > 4), whole & (along < -4))]  # not a bump
+        ridge = np.maximum(ridge, np.min(rise, axis=0))
+    ridge = ridge[pad:-pad, pad:-pad]
+    lines = binary_propagation(ridge > 0.12, mask=ridge > 0.055, structure=np.ones((3, 3)))
+    lines &= uniform_filter(lines.astype(float), 25) < 0.3  # bracken and rough ground: ridges everywhere
+    lines &= ~((np.hypot(*np.gradient(gaussian_filter(dtm, 5))) > 0.35) & (ridge < 0.2))  # terraces and sheep tracks
+    lab, _ = label(lines | (dsm - dtm > 1.5), np.ones((3, 3)))  # with the trees that stand in them
+    long = [False] + [np.hypot(r.stop - r.start, c.stop - c.start) >= 45 for r, c in find_objects(lab)]
+    return np.array(long)[lab] & lines
 
 
 def upsample(a, f):
@@ -645,6 +673,9 @@ def main():
                          + [Polygon(o).buffer(3) for o in place.get("boatyards", [])], coarse=True)
             roofs = find_roofs(dsm, dsm - dtm, ~tried & (dtm > (high_tide or -99)), coarse_tf)
             roofs = list(filter(off_road, roofs))
+            if "ground" in place:  # in open country, a flat spot far from any building is a hedge or a bank
+                near = unary_union(buildings).buffer(30)
+                roofs = [g for g in roofs if g.intersects(near)]
             buildings += roofs
             print(len(extra), "buildings from Overture,", len(roofs), "from the LiDAR")
     decks = [g for t, g in osm if t.get("man_made") == "bridge" and g.area]
@@ -657,7 +688,7 @@ def main():
     decks += [g for g in buildings if on_deck(g) > g.area / 2]
     buildings = [g for g in buildings if on_either(g) <= g.area / 2]
     old_bridges = unary_union([g.buffer(8) for t, g in osm if t.get("historic") == "bridge"])
-    ruins = [g for t, g in osm if t.get("historic") == "ruins" and "building" in t and g.area]
+    ruins = [g for t, g in osm if (t.get("historic") == "ruins" and "building" in t or t.get("building") == "ruins") and g.area]
     buildings = [g for g in buildings if g in ruins or not g.buffer(-0.8).is_empty]  # no garden walls
     churches = [g for t, g in osm if g.area and (t.get("building") in ("cathedral", "church", "chapel") or (
         "building" in t and t.get("amenity") == "place_of_worship" and t.get("religion") == "christian"))]
@@ -741,6 +772,19 @@ def main():
     sequential_buffer_tiff(raw, clean, [-n, n])
     # rounded crowns instead of the square pixels of the LiDAR
     vegetation = gaussian_filter(upsample(read(clean) == 1, f), 0.7 * PX) > 0.45
+    m_hedge = np.zeros(fine_shape, bool)
+    if "ground" in place:  # open country, where hedges, banks and fences divide the land
+        yards = [g.buffer(3) for t, g in osm if t.get("landuse") in ("farmyard", "residential") and g.area]
+        clear = burn([g.buffer(4) for g in stone + buildings + decks] + all_roads + yards)
+        clear |= burn([box(*b) for b in place.get("not_hedges", [])])
+        m_hedge = (gaussian_filter(upsample(find_hedges(dsm, dtm), f), 0.5 * PX) > 0.35) & ~clear
+        m_hedge &= distance_transform_edt(~vegetation) > PX  # then without the spurs that stick out of the trees
+        lab, _ = label(m_hedge, np.ones((3, 3)))
+        long = [False] + [np.hypot(r.stop - r.start, c.stop - c.start) >= 9 * PX for r, c in find_objects(lab)]
+        m_hedge = np.array(long)[lab]
+        lab, _ = label(height > 0.25, np.ones((3, 3)))  # lone bumps in the fields: tussocks, animals or noise
+        small = (np.bincount(lab.ravel()) <= 6)[lab] & (lab > 0) & ~burn(yards, coarse=True)
+        dsm = np.where(binary_dilation(small) & (height < 1.5), dtm, dsm)
 
     m_building, m_deck = burn(buildings), burn(decks)
     # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
@@ -837,6 +881,35 @@ def main():
     canopy -= np.minimum(0.2 * canopy, 0.7) * (1 - dome(~gaps, 1.2))  # shallow: deeper gaps look like black outlines
     z[crowns] = (ground + canopy)[crowns]
 
+    if "ground" in place:  # streams under trees would be black: lift them almost to the treetops
+        z[water] += gaussian_filter(canopy, 3 * PX)[water]
+    m_hedge &= ~water & ~vegetation & ~m_building & ~m_stone & ~m_deck
+    z[m_hedge] = (ground + np.maximum(upsample(height, f), 0.5))[m_hedge]  # at least 0.5 m, to cast a little shadow
+
+    sheep_parts = []
+    if place.get("sheep"):
+        room = distance_transform_edt(~(vegetation | m_hedge | water | m_roads | m_building | m_stone | m_deck)) / PX
+        for count, outline in place["sheep"]:
+            field, flock = Polygon(outline), []
+            x0, y0, x1, y1 = field.bounds
+            centres = [c for c in rng.uniform((x0, y0), (x1, y1), (200, 2)) if field.buffer(-15).contains(Point(c))][:3]
+            for _ in range(20000):
+                if len(flock) == count:
+                    break
+                at = centres[rng.integers(3)] + rng.normal(0, 16, 2) if rng.random() < 0.75 else rng.uniform((x0, y0), (x1, y1))
+                if field.contains(Point(at)) and room[int((bounds[3] - at[1]) * PX), int((at[0] - bounds[0]) * PX)] > 5 and all(
+                        np.hypot(*(at - other)) > 4.5 for other in flock):
+                    flock.append(at)
+            assert len(flock) == count, "no room for the sheep"
+            for at in flock:
+                angle = rng.normal(0.6, 0.9)  # most of them face the same way
+                axis = np.array([np.cos(angle), np.sin(angle)])
+                body = unary_union([Point(at + d * axis).buffer(1.05) for d in (-0.8, 0, 0.8)])
+                sheep_parts.append((body, Point(at + 2.1 * axis).buffer(0.6)))
+        for i, h in ((1, 1.0), (0, 1.7)):
+            m = burn([parts[i] for parts in sheep_parts])
+            z[m] = ground[m] + h
+
     # water: a faint ripple along the banks, away from the boats
     open_water = water.copy()
     if boats:
@@ -854,14 +927,14 @@ def main():
     step, pen = place.get("contours", 1), 4 / PX
     contour = ((np.abs(zs - step * np.round(zs / step)) / slope < 0.2 * pen) & (slope < step / pen)) | (
         np.abs(zs - 5 * step * np.round(zs / 5 / step)) / slope < 0.45 * pen)
-    contour &= ~z_tidal & ~m_pitch & (slope < 3 * step / pen)  # cliffs would turn solid brown
+    contour &= ~m_hedge & ~z_tidal & ~m_pitch & (slope < 3 * step / pen)  # cliffs would turn solid brown
 
     colour = np.empty((*fine_shape, 3), "uint8")
 
     def paint(mask, name):
         colour[mask] = [int(COLOURS[name][i:i + 2], 16) for i in (1, 3, 5)]
 
-    paint(np.ones(fine_shape, bool), "ground")
+    paint(np.ones(fine_shape, bool), place.get("ground", "ground"))
     for kind, g in land:
         paint(burn([g]), kind)
     paint(contour, "contour")
@@ -882,6 +955,7 @@ def main():
         paint(m_rails & where, "rail")
 
     paint_transport(~water)
+    paint(m_hedge, "hedge")
     paint(vegetation, "vegetation")
     # each tree its own green: lighter or darker, warmer or cooler
     light, warm = rng.uniform(-0.17, 0.17, n_trees), rng.uniform(-0.12, 0.12, n_trees)
@@ -903,6 +977,9 @@ def main():
     for parts in boats:
         for g, value, _ in parts:
             paint_hex(g, value)
+    for i, (body, head) in enumerate(sheep_parts):
+        paint_hex(head, "#3b342e")
+        paint_hex(body, "#4a413a" if i == 7 else "#fffdf6")  # one black sheep
     for i, (body, windows, roof) in enumerate(car_parts):
         for part, value in ((body, CARS[i % len(CARS)]), (windows, "#3a444d"), (roof, CARS[i % len(CARS)])):
             paint_hex(part, value)
