@@ -24,7 +24,7 @@ from rasterio.windows import from_bounds
 from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
                            maximum_filter, minimum_filter, uniform_filter, zoom)
 from scipy.signal import fftconvolve
-from shapely import contains_xy
+from shapely import STRtree, contains_xy
 from shapely.geometry import LineString, Polygon, box, shape, Point
 from shapely.ops import polygonize, unary_union
 from PIL import Image
@@ -64,6 +64,11 @@ SOURCES = {
         credit="LiDAR 2024: Administration du cadastre et de la topographie, Luxembourg (CC0)."),
     "switzerland": dict(crs=2056, cell=0.5, stac="https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d/items",
         credit="LiDAR: swissSURFACE3D, © swisstopo."),
+    # the same as height maps: lighter for large areas, but without point classes
+    "swiss_rasters": dict(crs=2056, cell=0.5, cogs={
+        "dsm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d-raster/items",
+        "dtm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"},
+        credit="LiDAR: swissSURFACE3D, swissALTI3D, © swisstopo."),
     # the Spanish site asks for a human: download the tiles by hand into tmp/<place>/input
     "spain": dict(crs=25830, cell=0.5, credit="LiDAR: PNOA-LiDAR, CC-BY 4.0 scne.es."),
 }
@@ -76,6 +81,7 @@ SOURCES = {
 # not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
 # labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
 # cranes: remove construction cranes from a classified point cloud.
+# px: output pixels per metre, less for a large area. contours: metres between two contours.
 # walls: draw the lines of old city walls too, not only their outlines.
 # stone: a point inside each building to draw in stone like the churches, where OSM does not tag it as one.
 # basins: water that neither finds, as (highest water level, outline).
@@ -110,13 +116,14 @@ PLACES = {
     "lyon": dict(source="france", title="Lyon", subtitle="Vieux Lyon, France", bounds=(841550, 6519050, 842650, 6520050), cars=True, labels=[
         ("Saône", 705, 690, 3.4), ("Fourvière", 125, 595, 2.4), ("Vieux Lyon", 500, 850, 2.4), ("Cathédrale Saint-Jean", 455, 570, 2.2),
         ("Place Bellecour", 865, 190, 2.4), ("Saint-Nizier", 960, 900, 2.2)]),
-    "trier": dict(source="rhineland", title="Trier", subtitle="Rheinland-Pfalz, Germany", bounds=(329700, 5513620, 330800, 5514620), cars=True, labels=[
-        ("Porta Nigra", 600, 900, 2.4), ("Trierer Dom", 600, 630, 2.4), ("Liebfrauenkirche", 585, 475, 2.2), ("Hauptmarkt", 400, 640, 2.2),
-        ("Konstantinbasilika", 550, 335, 2.2), ("Palastgarten", 535, 125, 2.4)]),
-    "gstaad": dict(source="switzerland", title="Gstaad", subtitle="Bernese Oberland, Switzerland",
-                   bounds=(2587850, 1146500, 2588950, 1147500), cars=True, cranes=True, labels=[
-                       ("Gstaad Palace", 715, 335, 2.4), ("Promenade", 455, 440, 2.2), ("The Alpina", 617, 762, 2.2),
-                       ("Bahnhof", 250, 570, 2.2), ("Louwibach", 560, 205, 2.4)]),
+    "trier": dict(source="rhineland", title="Trier", subtitle="Rheinland-Pfalz, Germany", bounds=(328900, 5513300, 330550, 5514800), px=3,
+                  cars=True, labels=[
+        ("Mosel", 200, 850, 2.8), ("Römerbrücke", 160, 510, 2), ("Porta Nigra", 1400, 1205, 2), ("Trierer Dom", 1385, 965, 2),
+        ("Hauptmarkt", 1190, 985, 1.9), ("Konstantinbasilika", 1350, 665, 1.9), ("Palastgarten", 1340, 430, 2),
+        ("Kaiserthermen", 1215, 262, 2)]),
+    "gstaad": dict(source="swiss_rasters", title="Gstaad", subtitle="Bernese Oberland, Switzerland",
+                   bounds=(2586400, 1145000, 2589150, 1147500), px=2, contours=5, cars=True, labels=[
+                       ("Gstaad", 1960, 2030, 3), ("Gstaad Palace", 2170, 1810, 1.8), ("Eggli", 310, 680, 2.8), ("Saane", 1450, 1900, 2.2)]),
     "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
                  bounds=(2600700, 1199100, 2601800, 1200100), cars=True, labels=[
         ("Aare", 480, 262, 4), ("Münster", 300, 424, 2.4), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 722, 688, 2.2),
@@ -128,7 +135,7 @@ PLACES = {
                    bounds=(412000, 4411700, 413000, 4412700)),
 }
 
-PX = 4  # output pixels per metre
+PX = 4  # output pixels per metre, or px in PLACES
 
 COLOURS = {
     "ground": "#f3efc9", "town": "#f1eadb", "field": "#e4e8b0", "grass": "#bfdc8c", "wood": "#a9cc78",
@@ -202,9 +209,13 @@ def read_cog(url, path, bounds, cell):
             r = requests.get(url, params={"BBOX": ",".join(map(str, bounds)), "WIDTH": cols, "HEIGHT": rows}, timeout=120)
             r.raise_for_status()
             url = rasterio.MemoryFile(r.content)
-        elif "{}" in url:
-            tiles = [f"/vsicurl/{url.format(x, y)}" for x in range(bounds[0] // 1000, (bounds[2] - 1) // 1000 + 1)
-                     for y in range(bounds[1] // 1000, (bounds[3] - 1) // 1000 + 1)]
+        elif "{}" in url or "/stac/" in url:
+            if "/stac/" in url:
+                tiles = swiss_tiles(url, bounds, "_0.5_2056_5728.tif").values()
+            else:
+                tiles = [url.format(x, y) for x in range(bounds[0] // 1000, (bounds[2] - 1) // 1000 + 1)
+                         for y in range(bounds[1] // 1000, (bounds[3] - 1) // 1000 + 1)]
+            tiles = ["/vsicurl/" + t for t in tiles]
             z, tf = merge(tiles, bounds=bounds, nodata=-9999)
             url = rasterio.MemoryFile()
             with url.open(driver="GTiff", height=z.shape[1], width=z.shape[2], count=1, dtype=z.dtype, transform=tf) as dst:
@@ -219,7 +230,8 @@ def read_cog(url, path, bounds, cell):
     return read(path)
 
 
-def download_swiss(stac, folder, bounds, crs):
+def swiss_tiles(stac, bounds, ending, crs=2056):
+    """Address of the newest file for each 1 km tile."""
     w, s, e, n = Transformer.from_crs(crs, 4326, always_xy=True).transform_bounds(*bounds)
     r = requests.get(stac, params={"bbox": f"{w},{s},{e},{n}", "limit": 100}, timeout=60)
     r.raise_for_status()
@@ -228,7 +240,12 @@ def download_swiss(stac, folder, bounds, crs):
         km = item["id"].split("_")[-1]
         x, y = (int(v) * 1000 for v in km.split("-"))
         if x < bounds[2] and x + 1000 > bounds[0] and y < bounds[3] and y + 1000 > bounds[1]:
-            tiles[km] = next(a["href"] for a in item["assets"].values() if a["href"].endswith(".las.zip"))
+            tiles[km] = next(a["href"] for a in item["assets"].values() if a["href"].endswith(ending))
+    return tiles
+
+
+def download_swiss(stac, folder, bounds, crs):
+    tiles = swiss_tiles(stac, bounds, ".las.zip", crs)
     for km, url in tiles.items():
         if os.path.exists(os.path.join(folder, km + ".las")):
             continue
@@ -339,6 +356,12 @@ def read_osm(bounds, out, crs):
                 for role in ("outer", "inner")}
             features.append((tags, rings["outer"].difference(rings["inner"])))
     return features
+
+
+def covered(geoms):
+    """Function giving the area of a shape covered by geoms, looking only at those nearby."""
+    tree = STRtree(geoms)
+    return lambda g: g.intersection(unary_union([geoms[i] for i in tree.query(g)])).area
 
 
 def read_other_buildings(bounds, out, crs):
@@ -538,6 +561,8 @@ def main():
     name = sys.argv[1]
     place = PLACES[name]
     source, bounds = SOURCES[place["source"]], place["bounds"]
+    global PX
+    PX = place.get("px", PX)
     water_level, high_tide = place.get("water"), place.get("high_tide")
     cell = source["cell"]
     n = round(1 / cell)  # LiDAR pixels per metre
@@ -584,7 +609,15 @@ def main():
 
     # widened a little: many walls are barely 1 LiDAR pixel thick
     stone = [g.buffer(0.4) for t, g in osm if is_stone(t) and g.area]
-    buildings = [g for t, g in osm if "building" in t and t.get("man_made") != "bridge" and not is_stone(t) and g.area]
+    buildings = [g for t, g in osm if "building" in t and t.get("man_made") != "bridge" and not is_stone(t) and g.area
+                 and t["building"] != "construction"]
+    # building sites and trains, which would become odd roofs and hedges
+    sites = burn([g for t, g in osm if t.get("building") == "construction" and g.area], coarse=True)
+    trains = burn([g.buffer(2.5) for t, g in osm if t.get("railway") in ("rail", "narrow_gauge") and not g.area
+                   and t.get("bridge", "no") == "no"], coarse=True) & (dsm - dtm < 6)
+    clear = (sites | trains) & ~burn(buildings + stone, coarse=True)
+    dsm = np.where(clear, dtm, dsm)
+    ruined = [g.buffer(3.5) for t, g in osm if t.get("barrier") == "wall" and (t.get("historic") == "ruins" or t.get("ruins") == "yes")]
     if classified:
         # clean and vectorise the building points, like cartoHD.py
         raw, clean = os.path.join(out, "building_raw.tif"), os.path.join(out, "building_clean.tif")
@@ -594,17 +627,18 @@ def main():
         outlines = [shape(g).simplify(0.7).buffer(0) for g, _ in shapes(mask, mask == 1, transform=coarse_tf)]
         buildings = [g.difference(unary_union([c for c in stone if c.intersects(g)])) for g in outlines if g.area > 8]
     else:
-        mapped = unary_union(buildings + stone)
-        extra = [g for g in read_other_buildings(bounds, out, source["crs"]) if g.intersection(mapped).area < 0.1 * g.area]
-        streets = unary_union([g.buffer(ROADS[t["highway"]][1] / 2) for t, g in osm
+        mapped = covered(buildings + stone + ruined)
+        extra = [g for g in read_other_buildings(bounds, out, source["crs"]) if mapped(g) < 0.1 * g.area
+                 and not sites[burn([g], coarse=True)].any()]
+        streets = covered([g.buffer(ROADS[t["highway"]][1] / 2) for t, g in osm
                                if t.get("highway") in ROADS and not g.area and t.get("tunnel", "no") == "no"])
 
         def off_road(g):
-            return g.intersection(streets).area < 0.2 * g.area
+            return streets(g) < 0.2 * g.area
         extra = list(filter(off_road, extra))
         buildings += extra
         if n == 1:
-            tried = burn([g.buffer(1.5) for g in buildings] + [g.buffer(5) for g in stone]
+            tried = burn([g.buffer(1.5) for g in buildings] + [g.buffer(5) for g in stone + ruined]
                          + [g for t, g in osm if g.area and (land_colour(t) in ("wood", "grass", "pitch", "court") or t.get("natural") == "water"
                                                        or t.get("man_made") == "bridge")]
                          + [g.buffer(4) for t, g in osm if t.get("bridge", "no") != "no"]
@@ -618,10 +652,10 @@ def main():
               if t.get("bridge", "no") != "no" and not g.area]
     # OSM also maps parts of bridges and castles as plain buildings: colour them like what they belong to
     castles = unary_union([g for t, g in osm if t.get("historic") == "castle" and g.area and t.get("building", "castle") == "castle"])
-    all_decks = unary_union(decks)
-    stone += [g for g in buildings if g.intersection(castles).area > g.area / 2]
-    decks += [g for g in buildings if g.intersection(all_decks).area > g.area / 2]
-    buildings = [g for g in buildings if g.intersection(castles.union(all_decks)).area <= g.area / 2]
+    on_castle, on_deck, on_either = covered([castles]), covered(decks[:]), covered(decks + [castles])
+    stone += [g for g in buildings if on_castle(g) > g.area / 2]
+    decks += [g for g in buildings if on_deck(g) > g.area / 2]
+    buildings = [g for g in buildings if on_either(g) <= g.area / 2]
     old_bridges = unary_union([g.buffer(8) for t, g in osm if t.get("historic") == "bridge"])
     ruins = [g for t, g in osm if t.get("historic") == "ruins" and "building" in t and g.area]
     buildings = [g for g in buildings if g in ruins or not g.buffer(-0.8).is_empty]  # no garden walls
@@ -656,14 +690,24 @@ def main():
     else:
         # smooth tall surfaces are ramps, unmapped roofs or boats, not trees
         rough = uniform_filter(np.abs(dsm - uniform_filter(dsm, 2 * n + 1)), 4 * n + 1) > 0.25
-        free = (height > 1.5) & ~burn([g.buffer(3.5) for g in stone] + [g.buffer(1.5) for g in buildings + decks], coarse=True)
+        free = (height > 1.5) & ~burn([g.buffer(3.5) for g in stone] + [g.buffer(1.5) for g in buildings + decks] + ruined, coarse=True)
         green = free & rough
         green |= free & binary_fill_holes(green)  # smooth treetops
         # no clearing around small buildings under trees
         for g in buildings:
-            around = green[burn([g.buffer(4).difference(g.buffer(1.5))], coarse=True)]
-            if g.area < 150 and around.any() and around.mean() > 0.5:
-                green |= burn([g.buffer(2)], coarse=True) & ~burn([g], coarse=True) & (height > 1.5)
+            if g.area >= 150:
+                continue
+            x0, y0, x1, y1 = g.buffer(5).bounds  # only the pixels around it
+            rows = slice(max(0, int((bounds[3] - y1) / cell)), max(0, int((bounds[3] - y0) / cell)))
+            cols = slice(max(0, int((x0 - bounds[0]) / cell)), max(0, int((x1 - bounds[0]) / cell)))
+            part = green[rows, cols]
+            if not part.size:
+                continue
+            window = from_origin(bounds[0] + cols.start * cell, bounds[3] - rows.start * cell, cell, cell)
+            ring, near, itself = (rasterize([a], out_shape=part.shape, transform=window).astype(bool)
+                                  for a in (g.buffer(4).difference(g.buffer(1.5)), g.buffer(2), g))
+            if part[ring].any() and part[ring].mean() > 0.5:
+                part |= near & ~itself & (height[rows, cols] > 1.5)
         green &= ~tidal | ((dtm > high_tide - 1) & (height > 4) if tidal.any() else False)  # trees over the shore
     boats, pontoons, cars = [], [], []
     basins = burn([Polygon(o) for _, o in place.get("basins", [])], coarse=True)
@@ -720,11 +764,13 @@ def main():
     z[m_pitch] = ground[m_pitch]
     for mask, geoms in ((m_deck, decks), (m_building, buildings), (m_stone, stone)):
         z[mask] = flat_top(dsm, (burn(geoms, coarse=True) & (height > 2)) | (walls if geoms is stone else False), f)[mask]
-    if place.get("walls"):  # city walls mapped as lines, except where trees hide them
+    if place.get("walls") or ruined:
         above = upsample(height, f)
-        lines = [g.buffer(1.5) for t, g in osm if t.get("barrier") == "city_wall" and not g.area]
-        m_wall = burn(lines) & (above > 0.7) & (above < 6) & ~m_building & ~m_deck & ~m_roads
-        assert m_wall.any(), "no city walls found"
+        lines = []
+        if place.get("walls"):  # city walls mapped as lines, except where trees hide them
+            lines = [g.buffer(1.5) for t, g in osm if t.get("barrier") == "city_wall" and not g.area]
+            assert lines, "no city walls found"
+        m_wall = (above > 0.7) & ((burn(lines) & (above < 6)) | burn(ruined)) & ~m_building & ~m_deck & ~m_roads
         z[m_wall] = (ground + above)[m_wall]
         vegetation &= ~m_wall
         m_stone |= m_wall
@@ -798,15 +844,17 @@ def main():
     if open_water.any():
         z[open_water] += 0.1 * flow_ripples(open_water, water | m_deck, rng)
 
-    # contours: constant line width, from CartoHD's smoothed DTM; every 5 m is bolder
+    # contours: constant line width, from CartoHD's smoothed DTM; every fifth is bolder
     write(os.path.join(out, "dtm_filled.tif"), dtm, bounds, cell, nodata=-9999)
     smooth(os.path.join(out, "dtm_filled.tif"), os.path.join(out, "dtm_smoothed.tif"), 2 * n)
     with rasterio.open(os.path.join(out, "dtm_smoothed.tif")) as src:
         zs = src.read(1, out_shape=fine_shape, resampling=Resampling.cubic_spline)
     gy, gx = np.gradient(zs, 1 / PX)
     slope = np.maximum(np.hypot(gx, gy), 0.02)
-    contour = ((np.abs(zs - np.round(zs)) / slope < 0.2) & (slope < 1)) | (np.abs(zs - 5 * np.round(zs / 5)) / slope < 0.45)
-    contour &= ~z_tidal & ~m_pitch & (slope < 3)  # cliffs would turn solid brown
+    step, pen = place.get("contours", 1), 4 / PX
+    contour = ((np.abs(zs - step * np.round(zs / step)) / slope < 0.2 * pen) & (slope < step / pen)) | (
+        np.abs(zs - 5 * step * np.round(zs / 5 / step)) / slope < 0.45 * pen)
+    contour &= ~z_tidal & ~m_pitch & (slope < 3 * step / pen)  # cliffs would turn solid brown
 
     colour = np.empty((*fine_shape, 3), "uint8")
 
@@ -861,6 +909,8 @@ def main():
 
     assert np.isfinite(z).all() and z.min() >= dsm.min() - 1 and z.max() <= dsm.max() + 1, "bad heights"
     assert m_building.any() and vegetation.any(), "no buildings or no vegetation found"
+    with open(os.path.join(out, "px.txt"), "w") as f:  # for render_map.py
+        f.write(str(PX))
     with rasterio.open(os.path.join(out, "height.tif"), "w", driver="GTiff", height=fine_shape[0], width=fine_shape[1],
                        count=1, dtype="float32", crs=source["crs"], transform=fine_tf) as dst:
         dst.write(z.astype("float32"), 1)

@@ -62,13 +62,14 @@ lon, lat = Transformer.from_crs(source["crs"], 4326, always_xy=True).transform((
 draw.text((margin + 0.2 * u, base + 4 * u), f"{place['subtitle']}   ·   {lat:.3f}° N  {abs(lon):.3f}° {'W' if lon < 0 else 'E'}",
           font=handwriting(2.3), fill=SOFT, anchor="ls")
 
-# hand-drawn scale bar: two ticks joined by a line, exactly 200 m between the ticks
+# hand-drawn scale bar: two ticks joined by a line, exactly 200 or 500 m between the ticks
 right, line = margin + w - 0.4 * u, margin + h + 5.2 * u
-left = right - 200 * px_per_m
+bar = 200 if xmax - xmin < 2000 else 500
+left = right - bar * px_per_m
 pen_stroke((left, line - 1.1 * u), (left, line + 1.0 * u), seed=1)
 pen_stroke((right, line - 1.0 * u), (right, line + 1.1 * u), seed=2)
 pen_stroke((left, line), (right, line), seed=3)
-draw.text(((left + right) / 2, line - 0.8 * u), "200 m", font=handwriting(3, 600), fill=INK, anchor="ms")
+draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 600), fill=INK, anchor="ms")
 
 # credits
 right = margin + w

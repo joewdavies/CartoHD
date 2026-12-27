@@ -13,7 +13,8 @@ args = sys.argv[sys.argv.index("--") + 1:]
 folder = os.path.abspath(args[0])
 percent = int(args[1]) if len(args) > 1 else 100
 
-PIXELS_PER_METRE = 4  # same as PX in prep_map.py
+with open(os.path.join(folder, "px.txt")) as f:  # from prep_map.py
+    PIXELS_PER_METRE = int(f.read())
 EXAGGERATION = 1.3
 SUN_ALTITUDE = 40     # degrees; lower = longer shadows
 SUN_SOFTNESS = 12     # degrees; geoblender uses 90 for mountains, a town needs crisper shadows
