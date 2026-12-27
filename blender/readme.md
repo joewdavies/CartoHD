@@ -87,13 +87,15 @@ python prep_map.py conwy
 python layout.py conwy
 ```
 
-- Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `ronda`, `toledo`.
+- Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
+  `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
 - Light and vertical exaggeration are at the top of `render_map.py`.
 
-- Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castles and town walls in stone.
+- Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castles, town walls, churches and
+  cathedrals in stone.
 - `labels` in `PLACES` are the handwritten place names. Trees are split at the treetops, each with its own green.
   The ripples and the darker blue away from the shore are decoration, not measurements.
 - `boats` and `cars` in `PLACES` draw what the LiDAR saw on the water and in the car parks. Position, direction and
@@ -104,6 +106,8 @@ python layout.py conwy
 |---|---|---|---|
 | `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `england` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `rhineland` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `france` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |

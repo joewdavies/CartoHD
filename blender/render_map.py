@@ -71,7 +71,8 @@ background.inputs["Strength"].default_value = 0.4
 camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
 camera.data.type = "ORTHO"
 camera.data.ortho_scale = 2 * max(sx, sy)
-camera.location = (0, 0, 10)
+camera.location = (0, 0, 100)  # above any mountain
+camera.data.clip_end = 200
 scene.collection.objects.link(camera)
 scene.camera = camera
 

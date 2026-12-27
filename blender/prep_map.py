@@ -18,13 +18,14 @@ from pyproj import Transformer
 from rasterio.enums import Resampling
 from rasterio.features import rasterize, shapes
 from rasterio.fill import fillnodata
+from rasterio.merge import merge
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
-from scipy.ndimage import (binary_closing, binary_fill_holes, binary_opening, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
+from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, gaussian_filter, grey_opening, label,
                            maximum_filter, minimum_filter, uniform_filter, zoom)
 from scipy.signal import fftconvolve
 from shapely import contains_xy
-from shapely.geometry import LineString, Polygon, box, shape
+from shapely.geometry import LineString, Polygon, box, shape, Point
 from shapely.ops import polygonize, unary_union
 from PIL import Image
 
@@ -39,6 +40,7 @@ OVERTURE = "https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/2026-12
 # cogs: national surface and terrain models, only the needed window is downloaded. OSM gives the buildings.
 # otherwise: classified point clouds, where buildings and vegetation come from the LiDAR like in CartoHD.
 EA = "https://environment.data.gov.uk/spatialdata/{}/wcs?service=WCS&version=2.0.1&request=GetCoverage&format=image/tiff&CoverageId={}"
+IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff&LAYERS=IGNF_LIDAR-HD_{}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93"
 SOURCES = {
     "wales": dict(crs=27700, cell=1, cogs={
         "dsm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dsm_32bit_cog.tif",
@@ -49,6 +51,13 @@ SOURCES = {
         "dsm": EA.format("lidar-composite-digital-surface-model-first-return-dsm-1m", "df4e3ec3-315e-48aa-aaaf-b5ae74d7b2bb__Lidar_Composite_Elevation_FZ_DSM_1m"),
         "dtm": EA.format("lidar-composite-digital-terrain-model-dtm-1m", "13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m")},
         credit="LiDAR: © Environment Agency, Open Government Licence."),
+    "france": dict(crs=2154, cell=0.5, cogs={"dsm": IGN.format("MNS"), "dtm": IGN.format("MNT")},
+        credit="LiDAR HD: © IGN, Licence Ouverte 2.0."),
+    # 1 km tiles, named after their lower-left corner
+    "rhineland": dict(crs=25832, cell=1, cogs={
+        "dsm": "https://geobasis-rlp.de/data/dom1/current/tif/dom1_32_{}_{}_1_rp_2025.tif",
+        "dtm": "https://geobasis-rlp.de/data/dgm1/current/tif/dgm1_32_{}_{}_1_rp_2025.tif"},
+        credit="LiDAR: © GeoBasis-DE / LVermGeoRP (2025), dl-de/by-2-0, www.lvermgeo.rlp.de [modified]."),
     "luxembourg": dict(crs=2169, cell=0.5, cogs={
         "dsm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNS_Lidar2024.tif",
         "dtm": "https://download.data.public.lu/resources/bd-l-lidar2024-releve-3d-du-territoire-luxembourgeois/20241223-093912/MNT_Lidar2024.tif"},
@@ -66,8 +75,9 @@ SOURCES = {
 # Luxembourg has no cars to find: its surface model comes without them.
 # not_boats: boxes with walls, embankments and riverside trees that look like boats to the LiDAR.
 # labels: (text, metres east and north of the lower left corner to its middle, size in % of the map width).
+# cranes: remove construction cranes from a classified point cloud.
 # walls: draw the lines of old city walls too, not only their outlines.
-# stone: names of buildings to draw in stone instead of roof red.
+# stone: a point inside each building to draw in stone like the churches, where OSM does not tag it as one.
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
     "conwy": dict(source="wales", title="Conwy", subtitle="Conwy County, Wales",
@@ -89,13 +99,24 @@ PLACES = {
     "cardiff": dict(source="wales", title="Cardiff", subtitle="Caerdydd, Wales", bounds=(317600, 175950, 318700, 176950), labels=[
         ("River Taff", 110, 650, 2.8), ("Bute Park", 300, 770, 2.6), ("Cardiff Castle", 510, 600, 2.4),
         ("Arms Park", 300, 335, 2.2), ("Principality Stadium", 375, 95, 2.4)], cars=True),
-    "luxembourg": dict(source="luxembourg", title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550), labels=[
+    "luxembourg": dict(source="luxembourg", title="Luxembourg", subtitle="Lëtzebuerg", bounds=(76900, 74550, 78000, 75550),
+                       stone=[(77357, 75021)], labels=[  # Notre-Dame, not tagged as a church
         ("Alzette", 800, 850, 3), ("Pétrusse", 410, 215, 3), ("Bock", 860, 705, 2.4), ("Grund", 760, 400, 2.4),
         ("Place Guillaume II", 409, 545, 2.2), ("Palais Grand-Ducal", 610, 640, 2.2)]),
     "exeter": dict(source="england", title="Exeter", subtitle="Devon, England", bounds=(291550, 91900, 292650, 92900), cars=True, walls=True,
-                   stone=["Exeter Cathedral"], labels=[
+                   labels=[
         ("River Exe", 270, 72, 3.4), ("Exeter Cathedral", 540, 697, 2.4), ("The Quay", 500, 205, 2.2),
         ("Southernhay", 800, 660, 2.2), ("Princesshay", 655, 800, 2.2)]),
+    "lyon": dict(source="france", title="Lyon", subtitle="Vieux Lyon, France", bounds=(841550, 6519050, 842650, 6520050), cars=True, labels=[
+        ("Saône", 705, 690, 3.4), ("Fourvière", 125, 595, 2.4), ("Vieux Lyon", 500, 850, 2.4), ("Cathédrale Saint-Jean", 455, 570, 2.2),
+        ("Place Bellecour", 865, 190, 2.4), ("Saint-Nizier", 960, 900, 2.2)]),
+    "trier": dict(source="rhineland", title="Trier", subtitle="Rheinland-Pfalz, Germany", bounds=(329700, 5513620, 330800, 5514620), cars=True, labels=[
+        ("Porta Nigra", 600, 900, 2.4), ("Trierer Dom", 600, 630, 2.4), ("Liebfrauenkirche", 585, 475, 2.2), ("Hauptmarkt", 400, 640, 2.2),
+        ("Konstantinbasilika", 550, 335, 2.2), ("Palastgarten", 535, 125, 2.4)]),
+    "gstaad": dict(source="switzerland", title="Gstaad", subtitle="Bernese Oberland, Switzerland",
+                   bounds=(2587850, 1146500, 2588950, 1147500), cars=True, cranes=True, labels=[
+                       ("Gstaad Palace", 715, 335, 2.4), ("Promenade", 455, 440, 2.2), ("The Alpina", 617, 762, 2.2),
+                       ("Bahnhof", 250, 570, 2.2), ("Louwibach", 560, 205, 2.4)]),
     "bern": dict(source="switzerland", title="Bern", subtitle="Old City, Switzerland",
                  bounds=(2600700, 1199100, 2601800, 1200100), cars=True, labels=[
         ("Aare", 480, 262, 4), ("Münster", 300, 424, 2.4), ("Matte", 565, 425, 2.4), ("Nydeggkirche", 722, 688, 2.2),
@@ -176,6 +197,18 @@ def read_cog(url, path, bounds, cell):
             r = requests.get(url, params={"subset": [f"E({bounds[0]},{bounds[2]})", f"N({bounds[1]},{bounds[3]})"]}, timeout=120)
             r.raise_for_status()
             url = rasterio.MemoryFile(r.content)
+        elif "/wms-r/" in url:
+            rows, cols = grid(bounds, cell)[0]
+            r = requests.get(url, params={"BBOX": ",".join(map(str, bounds)), "WIDTH": cols, "HEIGHT": rows}, timeout=120)
+            r.raise_for_status()
+            url = rasterio.MemoryFile(r.content)
+        elif "{}" in url:
+            tiles = [f"/vsicurl/{url.format(x, y)}" for x in range(bounds[0] // 1000, (bounds[2] - 1) // 1000 + 1)
+                     for y in range(bounds[1] // 1000, (bounds[3] - 1) // 1000 + 1)]
+            z, tf = merge(tiles, bounds=bounds, nodata=-9999)
+            url = rasterio.MemoryFile()
+            with url.open(driver="GTiff", height=z.shape[1], width=z.shape[2], count=1, dtype=z.dtype, transform=tf) as dst:
+                dst.write(z)
         else:
             url = "/vsicurl/" + url
         with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"), rasterio.open(url) as src:
@@ -250,13 +283,32 @@ def read_points(source, out, bounds):
     return np.maximum(dsm, dtm), dtm, trees != -9999, building != -9999
 
 
+def remove_cranes(dsm, dtm, trees, building, cell):
+    """Take construction cranes out: thin, tall, and mostly not above a building, unlike spires and turrets."""
+    below = grey_opening(dsm, round(6 / cell) + 1)
+    thin = dsm - below > 8
+    lab, n = label(binary_dilation(thin & ~trees, iterations=round(2 / cell)))
+    seen = np.where(thin & ~trees, lab, 0).ravel()
+    area = np.bincount(seen, minlength=n + 1) * cell ** 2
+    roof = np.bincount(seen, weights=building.ravel(), minlength=n + 1) * cell ** 2 / np.maximum(area, 1e-6)
+    top = np.zeros(n + 1)
+    np.maximum.at(top, seen, (dsm - dtm).ravel())
+    crane = (area > 25) & (roof < 0.9) & (top > 15)
+    crane[0] = False
+    assert crane.any(), "no cranes found"
+    gone = binary_dilation(binary_propagation(crane[lab] & thin, mask=thin), iterations=2) & (dsm - below > 2)
+    print(crane.sum(), "crane arms removed")
+    bare = gone & (below - dtm < 2)  # nothing under the arm
+    return np.where(gone, below, dsm), trees & ~bare, building & ~bare
+
+
 def read_osm(bounds, out, crs):
     """OSM features as (tags, geometry in the given CRS)."""
     path = os.path.join(out, "osm_landcover.json")
     if not os.path.exists(path):
         w, s, e, n = Transformer.from_crs(crs, 4326, always_xy=True).transform_bounds(*bounds)
         extent = f"({s},{w},{n},{e})"
-        keys = ["building", "highway", "railway", "man_made", "historic", "natural", "barrier", "leisure", "landuse", "amenity"]
+        keys = ["building", "highway", "railway", "man_made", "historic", "natural", "barrier", "leisure", "landuse", "amenity", "waterway"]
         query = "[out:json][timeout:50];(" + "".join(f'way["{k}"]{extent};relation["{k}"]{extent};' for k in keys) + ");out geom;"
         r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=90,
                           headers={"User-Agent": "lidar-map-script/1.0"})
@@ -495,6 +547,8 @@ def main():
     classified = "cogs" not in source
     if classified:
         dsm, dtm, trees, building = read_points(source, out, bounds)
+        if place.get("cranes"):
+            dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
     else:
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell) for k in ("dsm", "dtm"))
     osm = [(t, g) for t, g in read_osm(bounds, out, source["crs"])
@@ -571,13 +625,18 @@ def main():
     old_bridges = unary_union([g.buffer(8) for t, g in osm if t.get("historic") == "bridge"])
     ruins = [g for t, g in osm if t.get("historic") == "ruins" and "building" in t and g.area]
     buildings = [g for g in buildings if g in ruins or not g.buffer(-0.8).is_empty]  # no garden walls
-    stone_built = ruins + [g for t, g in osm if t.get("name") in place.get("stone", ()) and g.area] + [g for g in buildings if g.intersects(old_bridges)]  # red roofs would be wrong
+    churches = [g for t, g in osm if g.area and (t.get("building") in ("cathedral", "church", "chapel") or (
+        "building" in t and t.get("amenity") == "place_of_worship" and t.get("religion") == "christian"))]
+    churches += [g for g in buildings if any(g.contains(Point(p)) for p in place.get("stone", []))]
+    stone_built = ruins + churches + [g for g in buildings if g.intersects(old_bridges)]  # red roofs would be wrong
     # wide old fortifications that are mostly grass: not built up
     stone = [g for g in stone if g.buffer(-4).is_empty or ((dsm - dtm)[burn([g], coarse=True)] > 2.5).mean() > 0.4]
     land = sorted(((land_colour(t), g) for t, g in osm if g.area and "building" not in t and land_colour(t)),
                   key=lambda c: (c[0] in ("pitch", "court"), -c[1].area))
     pitches = [g for c, g in land if c in ("pitch", "court")]
     lakes = [g for t, g in osm if (t.get("natural") == "water" or t.get("leisure") == "swimming_pool") and g.area]
+    lakes += [g.buffer({"stream": 2}.get(t["waterway"], 4)) for t, g in osm  # typical widths, OSM rarely has them
+              if t.get("waterway") in ("river", "canal", "stream") and t.get("tunnel", "no") == "no" and not g.area]
     on_ground = [(t, g) for t, g in osm if t.get("tunnel", "no") in ("no", "building_passage")]
     # squares are areas already, everything else is a centre line
     roads = [(colour, [g if g.area else g.buffer(width / 2) for t, g in on_ground if t.get("highway") == kind])
@@ -761,7 +820,7 @@ def main():
     paint(z_tidal, "sand")
     paint(water, "water")
     if water.any():  # deeper blue away from the shore, for looks: the depth is not measured
-        off_shore = 1 - np.exp(-distance_transform_edt(water) / PX / 18)
+        off_shore = 1 - np.exp(-distance_transform_edt(water | m_deck) / PX / 18)  # bridges are no shore
         colour[water] = (colour[water] * (1 - off_shore[water, None] * (0.30, 0.17, 0.09))).astype("uint8")
 
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
