@@ -3,6 +3,7 @@ true displacement, orthographic camera and a sun from the north-west. See readme
 
 blender -b -P render_map.py -- <folder> [percent of full size, default 100]
 """
+import json
 import math
 import os
 import sys
@@ -15,8 +16,12 @@ percent = int(args[1]) if len(args) > 1 else 100
 
 with open(os.path.join(folder, "px.txt")) as f:  # from prep_map.py
     PIXELS_PER_METRE = int(f.read())
-EXAGGERATION = 1.3
-SUN_ALTITUDE = 40     # degrees; lower = longer shadows
+look = {}
+if os.path.exists(os.path.join(folder, "look.json")):  # what this place changes
+    with open(os.path.join(folder, "look.json")) as f:
+        look = json.load(f)
+EXAGGERATION = look.get("exaggeration", 1.3)
+SUN_ALTITUDE = look.get("sun_altitude", 40)     # degrees; lower = longer shadows
 SUN_SOFTNESS = 12     # degrees; geoblender uses 90 for mountains, a town needs crisper shadows
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -59,14 +64,15 @@ links.new(displacement.outputs["Displacement"], nodes["Material Output"].inputs[
 # sun from the north-west, plus soft sky light so shadows keep their colour
 sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
 sun.data.energy = 3.0
+sun.data.color = look.get("sun_colour", (1, 1, 1))
 sun.data.angle = math.radians(SUN_SOFTNESS)
 sun.rotation_euler = (0, math.radians(90 - SUN_ALTITUDE), math.radians(135))
 scene.collection.objects.link(sun)
 scene.world = bpy.data.worlds.new("Sky")
 scene.world.use_nodes = True
 background = scene.world.node_tree.nodes["Background"]
-background.inputs["Color"].default_value = (0.88, 0.94, 1, 1)
-background.inputs["Strength"].default_value = 0.4
+background.inputs["Color"].default_value = (*look.get("sky", (0.88, 0.94, 1)), 1)
+background.inputs["Strength"].default_value = look.get("sky_strength", 0.4)
 
 # camera
 camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))

@@ -6,6 +6,7 @@ Then render_map.py and layout.py. See readme.md.
 import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -25,7 +26,8 @@ from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, b
                            maximum_filter, minimum_filter, uniform_filter, zoom)
 from scipy.signal import fftconvolve
 from shapely import STRtree, contains_xy
-from shapely.geometry import LineString, Polygon, box, shape, Point
+from scipy.interpolate import LinearNDInterpolator
+from shapely.geometry import LineString, MultiPoint, Polygon, box, shape, Point
 from shapely.ops import polygonize, unary_union
 from PIL import Image
 
@@ -42,6 +44,7 @@ OVERTURE = "https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/2026-12
 EA = "https://environment.data.gov.uk/spatialdata/{}/wcs?service=WCS&version=2.0.1&request=GetCoverage&format=image/tiff&CoverageId={}"
 IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff&LAYERS=IGNF_LIDAR-HD_{}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93"
 SCOT = "https://srsp-open-data.s3.eu-west-2.amazonaws.com/lidar/phase-5/{}/27700/gridded/{}_50CM_{}_PHASE5.tif"
+USGS = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{}/ept.json"
 SOURCES = {
     "wales": dict(crs=27700, cell=1, cogs={
         "dsm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dsm_32bit_cog.tif",
@@ -78,6 +81,14 @@ SOURCES = {
         "dsm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swisssurface3d-raster/items",
         "dtm": "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"},
         credit="LiDAR: swissSURFACE3D, swissALTI3D, © swisstopo."),
+    # ept: point clouds of the USGS (https://usgs.entwine.io), without classes for buildings and trees: those are found as with cogs
+    "puerto_rico": dict(crs=32161, cell=0.5, ept=USGS.format("USGS_LPC_PR_PRVI_E_2018"), credit="LiDAR 2018: USGS 3D Elevation Program."),
+    "new_york": dict(crs=32118, cell=0.5, ept=USGS.format("NY_NewYorkCity"), credit="LiDAR: USGS 3D Elevation Program."),
+    "san_francisco": dict(crs=32610, cell=0.5, ept=USGS.format("CA_SanFrancisco_1_B23"), credit="LiDAR 2023: USGS 3D Elevation Program."),
+    # text files in zips, one of them for each sheet
+    "hyogo": dict(crs=6673, cell=0.5, cogs={k: "https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/" + n + "/TXT/05/OE/28/05OE28.zip"
+                                            for k, n in (("dsm", "DSM"), ("dtm", "DEM"))},
+        credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0)."),
     # the Spanish site asks for a human: download the tiles by hand into tmp/<place>/input
     "spain": dict(crs=25830, cell=0.5, credit="LiDAR: PNOA-LiDAR, CC-BY 4.0 scne.es."),
 }
@@ -93,8 +104,15 @@ SOURCES = {
 # not_hedges: boxes. sheep: how many to scatter in each field, invented and drawn larger than life.
 # ground: land colour where OSM maps nothing, such as "field" in farmland.
 # px: output pixels per metre, less for a large area. contours: metres between two contours.
-# walls: draw the lines of old city walls too, not only their outlines.
+# walls: draw the lines of old city walls too, not only their outlines. For thick ones over 6 m: the height (m) of the highest.
+# "all": also ordinary walls.
+# terraces: boxes around buildings on a steep hill, whose courtyards the ground model cuts through.
 # stone: a point inside each building to draw in stone like the city walls, such as monuments.
+# look: light and relief for render_map.py. colours: other colours for this place. steep: colour of ramparts and cliffs.
+# blossom: share of the small trees in parks to draw as cherry trees in flower, invented.
+# tapered: glass towers that get narrower, as (x, y, height of the podium): the laser misses their sloping sides.
+# ships: boxes to clear.
+# islands: smallest size (m²) of a real one in the sea, for point clouds with waves in them.
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
     "conwy": dict(source="wales", title="Conwy", subtitle="Conwy County, Wales",
@@ -132,6 +150,32 @@ PLACES = {
         ("Mosel", 200, 850, 2.8), ("Römerbrücke", 160, 510, 2), ("Porta Nigra", 1400, 1205, 2), ("Trierer Dom", 1385, 965, 2),
         ("Hauptmarkt", 1190, 985, 1.9), ("Konstantinbasilika", 1350, 665, 1.9), ("Palastgarten", 1340, 430, 2),
         ("Kaiserthermen", 1215, 262, 2)]),
+    # the LiDAR was flown at low tide: the water is raised to a middle tide, which fills the channels
+    "mont-saint-michel": dict(source="france", title="Mont-Saint-Michel", subtitle="Normandy, France", bounds=(367400, 6846400, 368150, 6847080),
+                              px=6, water=3.2, high_tide=6.5, walls=25, terraces=[(367680, 6846755, 367830, 6846870)], labels=[
+        ("Baie du Mont-Saint-Michel", 545, 640, 2.8), ("Couesnon", 205, 225, 2.8), ("Abbaye", 365, 358, 2.6), ("Tour Gabriel", 188, 362, 1.9),
+        ("Passerelle", 478, 130, 2)]),
+    "san-juan": dict(source="puerto_rico", title="Old San Juan", subtitle="Puerto Rico", bounds=(232440, 269250, 234300, 270940),
+                     water=0.8, high_tide=1.2, islands=400, ships=[(234170, 269520, 234245, 269775)], walls=True, steep="stone", labels=[
+        ("Atlantic Ocean", 1230, 1440, 2.8), ("San Juan Bay", 300, 420, 2.8), ("El Morro", 250, 1470, 2.2), ("La Perla", 1140, 1195, 2),
+        ("Castillo San Cristóbal", 1610, 1115, 1.9), ("La Fortaleza", 560, 560, 1.9), ("Catedral", 898, 735, 1.7)]),
+    "manhattan": dict(source="new_york", title="Lower Manhattan", subtitle="New York City, USA", bounds=(298330, 59280, 299930, 60740),
+                      water=0.3, high_tide=0.5, tapered=[(298886, 60668, 57)],
+                      look=dict(exaggeration=0.6, sun_altitude=52), labels=[
+        ("Hudson River", 112, 185, 2.4), ("East River", 1330, 230, 2.6), ("The Battery", 330, 225, 2.2), ("One World Trade Center", 500, 1345, 1.8),
+        ("9/11 Memorial", 555, 1170, 1.8), ("Wall Street", 860, 660, 1.8), ("Pier 17", 1505, 392, 1.7)]),
+    "alcatraz": dict(source="san_francisco", title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550450, 4186458, 551080, 4187030),
+                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock", labels=[
+        ("San Francisco Bay", 120, 90, 3), ("Main Prison", 337, 280, 2.2), ("Recreation Yard", 262, 330, 1.7), ("Lighthouse", 392, 215, 1.7),
+        ("Dock", 535, 300, 1.9), ("Parade Ground", 462, 196, 1.7), ("Water Tower", 247, 410, 1.7)]),
+    "himeji": dict(source="hyogo", title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
+                   look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
+        "ground": "#f8f0d0", "town": "#f8efdb", "field": "#dbe99a", "grass": "#b4dc74", "wood": "#8fc862", "pitch": "#86c667", "court": "#e6b896",
+        "play": "#f3dca6", "parking": "#ece6da", "yard": "#ece2cc", "rock": "#d6cbb4", "water": "#7ecfca", "casing": "#bba98a",
+        "primary": "#f7cd84", "secondary": "#fbe3a8", "minor": "#fffaee", "pedestrian": "#f7e3cf", "path": "#d9bd8b", "contour": "#cfa26b", "deck": "#e4dac6",
+        "vegetation": "#62ae52", "building": "#6d97b3", "stone": "#d3c6aa", "keep": "#fbf6ea", "blossom": "#f7b7c9"},
+                   labels=[("Himeji Castle", 560, 240, 2.6), ("Sannomaru", 312, 70, 2), ("Kōko-en", 78, 165, 2), ("Museum of Art", 715, 268, 1.8),
+                           ("Shirotopia Park", 545, 560, 2), ("Inner Moat", 175, 48, 1.8)]),
     "florence": dict(source="florence", title="Florence", subtitle="Tuscany, Italy", bounds=(680850, 4847850, 682500, 4849450), cars=True,
                      labels=[
         ("Arno", 1290, 535, 3.8), ("Duomo", 740, 1218, 2.4), ("Santa Maria Novella", 195, 1375, 1.7), ("San Lorenzo", 560, 1435, 1.7),
@@ -231,7 +275,39 @@ def merged(tiles, bounds):
     return file
 
 
+def read_xyz(url, folder, bounds, cell):
+    """Heights from a zip of text files with one x y z per line."""
+    archive = os.path.join(folder, url.split("/TXT/")[0].split("/")[-1] + "_" + url.split("/")[-1])
+    if not os.path.exists(archive):
+        print("downloading", url)
+        with requests.get(url, stream=True, timeout=60) as r, open(archive + ".part", "wb") as f:
+            r.raise_for_status()
+            shutil.copyfileobj(r.raw, f)
+        os.replace(archive + ".part", archive)
+    rows, cols = grid(bounds, cell)[0]
+    z = np.full((rows, cols), -9999, "float32")
+    with zipfile.ZipFile(archive) as files:
+        for member in files.namelist():
+            if not member.endswith(".txt"):
+                continue
+            with files.open(member) as f:
+                x, y = map(float, f.readline().split()[:2])  # the south-west corner of 1000 x 750 m
+            if x > bounds[2] or x < bounds[0] - 1000 or y > bounds[3] or y < bounds[1] - 751:
+                continue
+            with files.open(member) as f:
+                points = np.fromstring(f.read(), sep=" ").reshape(-1, 3)
+            i, j = ((bounds[3] - points[:, 1]) // cell).astype(int), ((points[:, 0] - bounds[0]) // cell).astype(int)
+            ok = (i >= 0) & (i < rows) & (j >= 0) & (j < cols)
+            z[i[ok], j[ok]] = points[ok, 2]
+    if (z == -9999).mean() > 0.1:
+        sys.exit("the LiDAR does not fully cover these bounds, choose another area")
+    z = np.where(z == -9999, fillnodata(z, z != -9999, max_search_distance=200), z)  # no echo from the moats
+    return z
+
+
 def read_cog(url, path, bounds, cell, tile):
+    if not os.path.exists(path) and "/TXT/" in url:
+        write(path, read_xyz(url, os.path.dirname(path), bounds, cell), bounds, cell, nodata=-9999)
     if not os.path.exists(path):
         if isinstance(url, list):
             url = merged(url, bounds)
@@ -296,6 +372,23 @@ def download_swiss(stac, folder, bounds, crs):
         os.remove(archive)
 
 
+def download_ept(url, folder, bounds, crs):
+    """The points inside the bounds, from a point cloud that is served in parts."""
+    path = os.path.join(folder, "points.las").replace("\\", "/")
+    if os.path.exists(path):
+        return
+    print("downloading", url)
+    x0, y0, x1, y1 = Transformer.from_crs(crs, 3857, always_xy=True).transform_bounds(*bounds)
+    pipeline = [{"type": "readers.ept", "filename": url, "bounds": f"([{x0},{x1}],[{y0},{y1}])", "requests": 8},
+                {"type": "filters.reprojection", "in_srs": "EPSG:3857", "out_srs": f"EPSG:{crs}"},
+                {"type": "filters.crop", "bounds": f"([{bounds[0]},{bounds[2]}],[{bounds[1]},{bounds[3]}])"},
+                {"type": "writers.las", "filename": path + ".part.las", "minor_version": 4, "dataformat_id": 6}]
+    with open(os.path.join(folder, "download.json"), "w") as f:
+        json.dump(pipeline, f, indent=1)
+    subprocess.run(["pdal", "pipeline", os.path.join(folder, "download.json")], check=True)
+    os.replace(path + ".part.las", path)
+
+
 def read_points(source, out, bounds):
     """DSM, DTM, tree tops and building mask from classified points, same class logic as cartoHD.py."""
     cell = source["cell"]
@@ -309,6 +402,8 @@ def read_points(source, out, bounds):
         os.makedirs(folder, exist_ok=True)
         if "stac" in source:
             download_swiss(source["stac"], folder, bounds, source["crs"])
+        if "ept" in source:
+            download_ept(source["ept"], folder, bounds, source["crs"])
         files = [f.replace("\\", "/") for f in glob.glob(os.path.join(folder, "*.la[sz]"))]
         if not files:
             sys.exit(f"put the LiDAR tiles in {folder} first")
@@ -323,8 +418,11 @@ def read_points(source, out, bounds):
             json.dump(pipeline, f, indent=1)
         subprocess.run(["pdal", "pipeline", os.path.join(out, "pipeline.json")], check=True)
     dsm, dtm, trees, building = (read(paths[k]) for k in layers)
-    if (dsm == -9999).mean() > 0.2:
+    if (dsm == -9999).mean() > (0.8 if "ept" in source else 0.2):
         sys.exit("the LiDAR tiles do not cover these bounds")
+    if "ept" in source:  # no echo at all over open water
+        sea = binary_opening(dsm == -9999, np.ones((9, 9)))
+        dtm[sea] = np.percentile(dtm[dtm != -9999], 1)
     dtm = fillnodata(dtm, dtm != -9999, max_search_distance=400)
     dtm = np.where(dtm == -9999, dtm[dtm != -9999].min(), dtm)
     dsm = np.where(dsm == -9999, fillnodata(dsm, dsm != -9999, max_search_distance=20), dsm)
@@ -431,6 +529,21 @@ def fill_pits(dsm, inside, size):
     high = np.where(inside, dsm, 1e4)
     roof = np.minimum(minimum_filter(maximum_filter(high, size), size), maximum_filter(np.where(inside, dsm, -1e4), size))
     return np.where(inside & (roof - dsm > 1), roof, dsm).astype(dsm.dtype)
+
+
+def fill_roofs(dsm, dtm, buildings, out_shape, transform):
+    """Where glass or a deep light well gave no echo from a roof, take the lowest roofs of the building."""
+    ids = rasterize([(g, i + 1) for i, g in enumerate(buildings)], out_shape=out_shape, transform=transform, dtype="int32")
+    dsm = dsm.copy()
+    for i, at in enumerate(find_objects(ids)):
+        if at is None:
+            continue
+        inside, z, up = ids[at] == i + 1, dsm[at], dsm[at] - dtm[at]
+        roof = inside & (up > 3)
+        if roof.sum() > 0.4 * inside.sum():
+            level = np.percentile(z[roof], 10)
+            z[inside & (up <= 3)] = level
+    return dsm
 
 
 def find_hedges(dsm, dtm):
@@ -634,8 +747,8 @@ def main():
     f = round(PX * cell)  # output pixels per LiDAR pixel
     out = os.path.join(HERE, "tmp", name)
     os.makedirs(out, exist_ok=True)
-    classified = "cogs" not in source
-    if classified:
+    classified = "cogs" not in source and "ept" not in source
+    if "cogs" not in source:
         dsm, dtm, trees, building = read_points(source, out, bounds)
         if place.get("cranes"):
             dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
@@ -668,13 +781,16 @@ def main():
             return (rows, cols), m.astype(bool)
         return (rows, cols), m.reshape(shape_[0], fine, shape_[1], fine).mean((1, 3))
 
+    def is_fort(t):  # stone all over. In Europe these tags are also on forts with tiled buildings
+        return "ept" in source and (t.get("historic") == "fort" or t.get("castle_type") == "fortress")
+
     def is_stone(t):
         return (t.get("building") == "castle" or t.get("wall") == "castle_wall" or t.get("barrier") == "wall" or t.get("barrier") == "city_wall"
-                or t.get("historic") == "city_gate" or t.get("tower:type") == "defensive")
+                or t.get("historic") == "city_gate" or is_fort(t) or t.get("tower:type") == "defensive")
 
     # widened a little: many walls are barely 1 LiDAR pixel thick
     stone = [g.buffer(0.4) for t, g in osm if is_stone(t) and g.area]
-    buildings = [g for t, g in osm if "building" in t and t.get("man_made") != "bridge" and not is_stone(t) and g.area
+    buildings = [g for t, g in osm if "building" in t and t.get("man_made") != "bridge" and not is_stone(t) and g.area and t.get("historic") != "ship"
                  and t["building"] != "construction"]
     # building sites and trains, which would become odd roofs and hedges
     sites = burn([g for t, g in osm if "construction" in (t.get("building"), t.get("landuse")) and g.area], coarse=True)
@@ -682,6 +798,30 @@ def main():
                    and t.get("bridge", "no") == "no"], coarse=True) & (dsm - dtm < 6)
     clear = (sites | trains) & ~burn(buildings + stone, coarse=True)
     dsm = np.where(clear, dtm, dsm)
+    for b in place.get("terraces", []):  # the ground model runs under them: take the lowest surface close by instead
+        area = unary_union([g for g in buildings + stone if g.intersects(box(*b))]).buffer(12).buffer(-8).intersection(box(*b))
+        level = minimum_filter(dsm, 2 * round(2.5 / cell) + 1)
+        dtm = np.where(burn([area], coarse=True), np.maximum(dtm, level), dtm)
+    if "ept" in source:  # birds, poles and masts: single spikes with very long shadows
+        below = grey_opening(dsm, 2 * n + 1)
+        lab, _ = label((dsm - below > 1.5) & ~burn([g.buffer(2) for g in buildings + stone], coarse=True), np.ones((3, 3)))
+        dsm = np.where((lab > 0) & (np.bincount(lab.ravel()) <= 3 * n * n)[lab], below, dsm)
+        ships = burn([box(*b) for b in place.get("ships", [])], coarse=True) & ~burn([g for t, g in osm if t.get("man_made") == "pier" and g.area], coarse=True)
+        dsm, dtm = (np.where(ships, water_level - 0.5 if water_level else 0, a) for a in (dsm, dtm))
+        # echoes from glass towers and cranes
+        dsm = np.where((dsm - dtm > 35) & ~burn([g.buffer(2) for g in buildings + stone], coarse=True), dtm, dsm)
+        dsm = fill_roofs(dsm, dtm, buildings, coarse_shape, coarse_tf)
+        for x, y, base in place.get("tapered", []):
+            tower = next(g for g in buildings if g.contains(Point(x, y)))
+            inside = burn([tower], coarse=True)
+            i, j = np.nonzero(inside & (dsm > np.percentile(dsm[inside], 60)))
+            top = MultiPoint(np.c_[bounds[0] + (j + 0.5) * cell, bounds[3] - (i + 0.5) * cell]).convex_hull.simplify(4)
+            foot = tower.simplify(2)
+            corners = [(*c, base) for c in foot.exterior.coords[:-1]] + [(*c, np.percentile(dsm[i, j], 5)) for c in top.exterior.coords[:-1]]
+            corners = np.array(corners)
+            i, j = np.nonzero(inside)
+            facets = LinearNDInterpolator(corners[:, :2], corners[:, 2], fill_value=base)
+            dsm[i, j] = np.maximum(dsm[i, j], facets(bounds[0] + (j + 0.5) * cell, bounds[3] - (i + 0.5) * cell))
     ruined = [g.buffer(3.5) for t, g in osm if t.get("barrier") == "wall" and (t.get("historic") == "ruins" or t.get("ruins") == "yes")]
     if classified:
         # clean and vectorise the building points, like cartoHD.py
@@ -716,10 +856,12 @@ def main():
             buildings += roofs
             print(len(extra), "buildings from Overture,", len(roofs), "from the LiDAR")
     decks = [g for t, g in osm if t.get("man_made") == "bridge" and g.area]
+    if "ept" in source:
+        decks += [g for t, g in osm if (t.get("man_made") == "pier" and "building" not in t or t.get("historic") == "ship") and g.area]
     decks += [g.buffer((ROADS.get(t.get("highway"), (None, 3))[1] / 2 + CASING), cap_style="flat") for t, g in osm
               if t.get("bridge", "no") != "no" and not g.area]
     # OSM also maps parts of bridges and castles as plain buildings: colour them like what they belong to
-    castles = unary_union([g for t, g in osm if t.get("historic") == "castle" and g.area and t.get("building", "castle") == "castle"])
+    castles = unary_union([g for t, g in osm if t.get("historic") == "castle" and not is_fort(t) and g.area and t.get("building", "castle") == "castle"])
     on_castle, on_deck, on_either = covered([castles]), covered(decks[:]), covered(decks + [castles])
     marked = [Point(p) for p in place.get("stone", [])]
     # the walls and towers of a castle are stone, the buildings inside have tiled roofs. Small ones are turrets, thin ones walls
@@ -739,6 +881,8 @@ def main():
                   key=lambda c: (c[0] in ("pitch", "court"), -c[1].area))
     pitches = [g for c, g in land if c in ("pitch", "court")]
     lakes = [g for t, g in osm if (t.get("natural") == "water" or t.get("leisure") == "swimming_pool") and g.area]
+    lakes += [Polygon(g.coords) for t, g in osm  # ponds that are also tagged as the wall or fence around them
+              if t.get("natural") == "water" and g.geom_type == "LineString" and g.is_ring]
     lakes += [g.buffer({"stream": 2}.get(t["waterway"], 4)) for t, g in osm  # typical widths, OSM rarely has them
               if t.get("waterway") in ("river", "canal", "stream") and t.get("tunnel", "no") == "no" and not g.area]
     on_ground = [(t, g) for t, g in osm if t.get("tunnel", "no") in ("no", "building_passage")]
@@ -753,8 +897,15 @@ def main():
     height = dsm - dtm
     tidal = np.zeros(coarse_shape, bool)
     if water_level is not None:
+        if "ept" in source:  # waves and boats that look like islands
+            lab, _ = label(dtm >= water_level)
+            tiny = (np.bincount(lab.ravel()) < place.get("islands", 0) * n * n)[lab] & (lab > 0)
+            dtm = np.where(tiny, water_level - 0.5, dtm)
         lab, _ = label(dtm < high_tide)
-        tidal = lab == np.bincount(lab[dtm < water_level]).argmax()
+        parts = np.bincount(lab[dtm < water_level])
+        parts[0] = 0
+        # the frame may cut the sea into several parts
+        tidal = np.isin(lab, np.flatnonzero(parts > (0.03 if "ept" in source else 0.999) * parts.max()))
     if classified:
         green = trees & (height > 1)
     else:
@@ -778,7 +929,7 @@ def main():
                                   for a in (g.buffer(4).difference(g.buffer(1.5)), g.buffer(2), g))
             if part[ring].any() and part[ring].mean() > 0.5:
                 part |= near & ~itself & (height[rows, cols] > 1.5)
-        green &= ~tidal | ((dtm > high_tide - 1) & (height > 4) if tidal.any() else False)  # trees over the shore
+        green &= ~tidal | ((dtm > high_tide - 1) & (height > 4) if tidal.any() and "ept" not in source else False)  # trees over the shore
     boats, pontoons, cars = [], [], []
     basins = burn([Polygon(o) for _, o in place.get("basins", [])], coarse=True)
     solid = burn([g.buffer(1) for g in stone + buildings + decks], coarse=True)
@@ -805,6 +956,8 @@ def main():
             cars += pack(g, height, dry & ~solid & ~green, bounds, cell, 4.4, 1.9, 0.7, 3)
         assert cars, "no cars found"
     print(len(boats), "boats,", len(pontoons), "pontoons,", len(cars), "cars")
+    forts = burn([g for t, g in osm if is_fort(t) and g.area], coarse=True) & (height > 1.5)
+    green &= ~forts
     green &= ~burn(pitches, coarse=True)  # goalposts and floodlight rigs, not trees
     raw, clean = os.path.join(out, "vegetation_raw.tif"), os.path.join(out, "vegetation.tif")
     write(raw, green.astype("uint8"), bounds, cell, nodata=0)
@@ -827,7 +980,7 @@ def main():
 
     m_building, m_deck = burn(buildings), burn(decks)
     # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
-    walls = burn([g.buffer(3.5) for g in stone], coarse=True) & (height > 2.5)
+    walls = burn([g.buffer(3.5) for g in stone], coarse=True) & (height > 2.5) | forts
     m_stone = burn(stone) | ((upsample(walls, f) > 0.5) & ~vegetation & ~m_building & ~m_deck)
 
     # height: LiDAR surface, with walls cut vertically at the footprints
@@ -852,9 +1005,10 @@ def main():
         above = upsample(height, f)
         lines = []
         if place.get("walls"):  # city walls mapped as lines, except where trees hide them
-            lines = [g.buffer(1.5) for t, g in osm if t.get("barrier") == "city_wall" and not g.area]
+            kinds = ("city_wall", "wall") if place["walls"] == "all" else ("city_wall",)
+            lines = [g.buffer(3 if place["walls"] not in (True, "all") else 1.5) for t, g in osm if t.get("barrier") in kinds and not g.area]
             assert lines, "no city walls found"
-        m_wall = (above > 0.7) & ((burn(lines) & (above < 6)) | burn(ruined)) & ~m_building & ~m_deck & ~m_roads
+        m_wall = (above > 0.7) & ((burn(lines) & (above < (place["walls"] if place.get("walls") not in (None, True, "all") else 6))) | burn(ruined)) & ~m_building & ~m_deck & ~m_roads
         z[m_wall] = (ground + above)[m_wall]
         vegetation &= ~m_wall
         m_stone |= m_wall
@@ -917,7 +1071,7 @@ def main():
     def dome(mask, metres):  # 0 at the edge of the mask, rounding up to 1
         return np.sqrt(1 - (1 - np.minimum(distance_transform_edt(mask) / PX / metres, 1)) ** 2)
     gaps = maximum_filter(tree, 3) != minimum_filter(tree, 3)
-    canopy *= 0.35 + 0.65 * dome(vegetation, 1.5)
+    canopy *= 0.35 + 0.65 * dome(vegetation | m_building | m_stone, 1.5)  # no black gap along walls
     canopy -= np.minimum(0.2 * canopy, 0.7) * (1 - dome(~gaps, 1.2))  # shallow: deeper gaps look like black outlines
     z[crowns] = (ground + canopy)[crowns]
 
@@ -970,6 +1124,7 @@ def main():
     contour &= ~m_hedge & ~z_tidal & ~m_pitch & (slope < 3 * step / pen)  # cliffs would turn solid brown
 
     colour = np.empty((*fine_shape, 3), "uint8")
+    COLOURS.update(place.get("colours", {}))
 
     def paint(mask, name):
         colour[mask] = [int(COLOURS[name][i:i + 2], 16) for i in (1, 3, 5)]
@@ -978,6 +1133,8 @@ def main():
     for kind, g in land:
         at, inside = stamp(g)
         colour[at][inside] = [int(COLOURS[kind][i:i + 2], 16) for i in (1, 3, 5)]
+    if "steep" in place:  # ramparts and cliffs
+        paint(gaussian_filter((slope > 1).astype("float32"), 0.5 * PX) > 0.5, place["steep"])
     paint(contour, "contour")
     paint(z_tidal, "sand")
     paint(water, "water")
@@ -986,6 +1143,7 @@ def main():
         colour[water] = (colour[water] * (1 - off_shore[water, None] * (0.30, 0.17, 0.09))).astype("uint8")
 
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
+    m_paths &= ~z_tidal  # routes over the sand
     m_kinds = [(burn(geoms), kind) for kind, geoms in roads]
 
     def paint_transport(where):
@@ -1003,11 +1161,22 @@ def main():
     light, warm = light[tree[vegetation]], warm[tree[vegetation]]
     tint = np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
     colour[vegetation] = np.clip(colour[vegetation] * tint, 0, 255).astype("uint8")
+    if "blossom" in place:  # cherry trees: a share of the small trees in parks, invented
+        park = burn([g for t, g in osm if t.get("leisure") in ("park", "garden") and g.area]).ravel()[summits]
+        pink = park & (canopy.ravel()[summits] < 9) & (rng.random(n_trees) < place["blossom"])
+        chosen = vegetation.copy()
+        chosen[vegetation] = pink[tree[vegetation]]
+        paint(chosen, "blossom")
+        shade = 1 + 0.6 * rng.uniform(-0.17, 0.17, n_trees)[tree[chosen]]
+        colour[chosen] = np.clip(colour[chosen] * shade[:, None], 0, 255).astype("uint8")
     paint(m_deck, "deck")
     paint_transport(m_deck)  # again, for what runs over the bridges
     paint(m_building, "building")
     paint(m_building & burn(stone_built), "stone")
     paint(m_stone, "stone")
+    if "keep" in COLOURS:
+        paint(m_stone & burn([g.buffer(1) for t, g in osm if t.get("building") == "castle"]), "keep")
+
     def paint_hex(g, value):
         at, cover = stamp(g, 5)
         rgb = np.array([int(value[j:j + 2], 16) for j in (1, 3, 5)])
@@ -1029,6 +1198,8 @@ def main():
     assert m_building.any() and vegetation.any(), "no buildings or no vegetation found"
     with open(os.path.join(out, "px.txt"), "w") as f:  # for render_map.py
         f.write(str(PX))
+    with open(os.path.join(out, "look.json"), "w") as f:
+        json.dump(place.get("look", {}), f)
     with rasterio.open(os.path.join(out, "height.tif"), "w", driver="GTiff", height=fine_shape[0], width=fine_shape[1],
                        count=1, dtype="float32", crs=source["crs"], transform=fine_tf) as dst:
         dst.write(z.astype("float32"), 1)

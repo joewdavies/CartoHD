@@ -88,12 +88,11 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
-  `florence`, `edinburgh`,
-  `ronda`, `toledo`.
+  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
-- Light and vertical exaggeration are at the top of `render_map.py`.
+- Light and vertical exaggeration are at the top of `render_map.py`, or per place in `look`.
 
 - Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castle walls and towers, town walls and
   ruins in stone, all other buildings in one roof colour.
@@ -118,7 +117,15 @@ required. The rest is optional:
 | `boats`, `cars` | `True` to draw them |
 | `boatyards`, `not_boats` | outlines of places on land with boats, and boxes where things only look like boats |
 | `stone` | a point inside each extra building to draw in stone, such as monuments |
-| `walls` | `True` to also draw city walls that OSM maps as lines |
+| `walls` | `True` to also draw city walls that OSM maps as lines, `"all"` for ordinary walls too. For thick walls over 6 m high: the height in metres of the highest |
+| `terraces` | boxes around buildings on a steep hill, where the terrain model cuts black trenches into the courtyards |
+| `tapered` | glass towers that get narrower, whose sloping sides the laser misses: a point inside, and the height of the podium. The sides are reconstructed |
+| `islands` | point clouds by the sea: smallest size in m² of a real island, anything smaller is taken for a wave |
+| `ships` | point clouds by the sea: boxes to clear of docked ships |
+| `look` | light and relief: `exaggeration`, `sun_altitude`, `sun_colour`, `sky`, `sky_strength` |
+| `colours` | other colours for this place, with the same names as `COLOURS` in `prep_map.py` |
+| `steep` | the colour of ground steeper than 45°, such as `"stone"` for ramparts or `"rock"` for cliffs |
+| `blossom` | share of the small trees in parks to draw as cherry trees in flower, from 0 to 1. Invented |
 | `cranes` | `True` to remove construction cranes, for classified point clouds only |
 | `ground` | for open country: the land colour where OSM maps nothing, such as `"field"`. See below |
 | `not_hedges` | open country only: boxes where tracks or crags look like hedges |
@@ -147,6 +154,8 @@ The sheep are invented, and drawn about three times life size. For example:
 | `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
 | `swiss_rasters` | 0.5 m surface and terrain models, lighter for large areas | OpenStreetMap outlines, height | automatic, 1 km tiles |
+| `puerto_rico`, `new_york`, `san_francisco` | [USGS point clouds](https://usgs.entwine.io), no classes for buildings or trees | OpenStreetMap outlines, height | automatic, only the map area |
+| `hyogo` | 0.5 m surface and terrain models, only the sheet around Himeji so far | OpenStreetMap outlines, height | automatic, one large zip per model |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |
 
 The Spanish [download site](https://centrodedescargas.cnig.es/CentroDescargas/lidar-tercera-cobertura) checks that
