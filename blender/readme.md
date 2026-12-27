@@ -102,6 +102,39 @@ python layout.py conwy
   boat size are measured, the shapes and colours are made up.
 - Houses missing from OSM come from [Overture Maps](https://overturemaps.org) and, with the 1 m data, from flat roofs in the LiDAR.
 
+### Settings for a place
+
+`source`, `title`, `subtitle` and `bounds` (xmin, ymin, xmax, ymax in whole metres, in the CRS of the source) are
+required. The rest is optional:
+
+| Setting | What it does |
+|---|---|
+| `labels` | place names: text, metres east and north of the lower left corner, size in % of the map width |
+| `px` | output pixels per metre, 4 by default. Use less for a large area |
+| `contours` | metres between two contours, 1 by default. Every fifth one is bolder |
+| `water`, `high_tide` | by the sea only: height of the water when the LiDAR was flown, and the height below which land beside it is tidal sand |
+| `basins` | water that is missing otherwise: highest water level and outline |
+| `boats`, `cars` | `True` to draw them |
+| `boatyards`, `not_boats` | outlines of places on land with boats, and boxes where things only look like boats |
+| `stone` | a point inside each extra building to draw in stone, like the churches |
+| `walls` | `True` to also draw city walls that OSM maps as lines |
+| `cranes` | `True` to remove construction cranes, for classified point clouds only |
+| `ground` | for open country: the land colour where OSM maps nothing, such as `"field"`. See below |
+| `not_hedges` | open country only: boxes where tracks or crags look like hedges |
+| `sheep` | how many to scatter in each field, and its outline |
+
+Setting `ground` also traces hedges, banks and fences as long narrow ridges in the LiDAR (made for 1 m data),
+removes lone bumps from the fields, and lifts streams under trees so that they are not lost in the shadow.
+It cannot tell a hedge from a bank, and some old banks or tracks may show up as hedges.
+The sheep are invented, and drawn about three times life size. For example:
+
+```python
+"my_valley": dict(source="wales", title="My Valley", subtitle="Wales", bounds=(xmin, ymin, xmax, ymax),
+                  px=3, contours=5, ground="field", sheep=[(30, [(x1, y1), (x2, y2), (x3, y3)])]),
+```
+
+### Sources
+
 | Source | Data | Buildings and trees from | Download |
 |---|---|---|---|
 | `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
@@ -110,6 +143,7 @@ python layout.py conwy
 | `france` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
+| `swiss_rasters` | 0.5 m surface and terrain models, lighter for large areas | OpenStreetMap outlines, height | automatic, 1 km tiles |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |
 
 The Spanish [download site](https://centrodedescargas.cnig.es/CentroDescargas/lidar-tercera-cobertura) checks that
