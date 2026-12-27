@@ -78,7 +78,7 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}, tree shapes invented."
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}."
 draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source else note,
           font=handwriting(1.12), fill=SOFT, anchor="rs")
 

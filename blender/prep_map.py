@@ -28,6 +28,7 @@ from scipy.signal import fftconvolve
 from shapely import STRtree, contains_xy
 from scipy.interpolate import LinearNDInterpolator
 from shapely.geometry import LineString, MultiPoint, Polygon, box, shape, Point
+from shapely.affinity import translate
 from shapely.ops import polygonize, unary_union
 from PIL import Image
 
@@ -429,6 +430,10 @@ def boat_parts(middle, axis, length, width, mast, hull_colour):
 
     def block(start, end, breadth):  # along the boat, from -0.5 at the stern to 0.5 at the bow
         return rectangle(middle + axis * length * (start + end) / 2, axis, length * (end - start), width * breadth)
+    if length > 20:  # ferry
+        return [(hull, "#2f5d8c", 1.5), (hull.buffer(-0.5), "#f6f3ec", 1.7),
+                (block(-0.43, 0.27, 0.78), "#46525c", 4.0), (block(-0.42, 0.25, 0.7), "#ffffff", 4.3),
+                (block(-0.05, 0.2, 0.5), "#46525c", 6.4), (block(-0.04, 0.18, 0.42), "#ffffff", 6.7)]
     parts = [(hull, hull_colour, 0.9)]
     if length < 6:  # open dinghy
         return parts + [(hull.buffer(-0.25), "#b99a72", 0.5), (block(-0.12, 0.0, 0.8), "#e9dcc3", 0.8)]
@@ -650,6 +655,8 @@ def main():
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
     osm = [(t, g) for t, g in read_osm(bounds, out, source["crs"])
            if t.get("building") != "no" and t.get("location") != "underground" and t.get("parking") != "underground"]
+    for x, y, east, north in place.get("moved", []):
+        osm = [(t, translate(g, east, north) if "building" in t and g.area and g.distance(Point(x, y)) < 0.5 else g) for t, g in osm]
     coarse_shape, coarse_tf = grid(bounds, cell)
     fine_shape, fine_tf = grid(bounds, 1 / PX)
 
@@ -828,8 +835,8 @@ def main():
     boats, pontoons, cars = [], [], []
     basins = burn([Polygon(o) for _, o in place.get("basins", [])], coarse=True)
     solid = burn([g.buffer(1) for g in stone + buildings + decks], coarse=True)
+    piers = [(t, g) for t, g in osm if t.get("man_made") in ("pier", "breakwater")]
     if place.get("boats"):
-        piers = [(t, g) for t, g in osm if t.get("man_made") in ("pier", "breakwater")]
         fixed = burn([g.buffer(2) for t, g in piers if t.get("floating") != "yes" and not g.area]
                      + [g.buffer(3) for g in stone + buildings] + [g.buffer(12) for g in decks]
                      + [g.buffer(2) for t, g in osm if t.get("highway") in ROADS and not g.area], coarse=True)
@@ -838,10 +845,12 @@ def main():
         for outline in place.get("boatyards", []):
             boats += [(m, a, 8.5, 2.9, False) for m, a in pack(Polygon(outline), height, ~solid, bounds, cell, 8.5, 2.9, 1.2, 9)]
             green &= ~burn([Polygon(outline).buffer(2)], coarse=True)
-        boats = [boat_parts(*b, HULLS[i % len(HULLS)]) for i, b in enumerate(boats)]
         pontoons = [find_pontoon(g, height, bounds, cell) for t, g in piers if t.get("floating") == "yes" and not g.area]
         pontoons = [g for g in pontoons if g]
         assert boats, "no boats found"
+    for x, y, bearing, length, width in place.get("moored", []):
+        boats.append((np.array((x, y)), np.array((np.sin(np.radians(bearing)), np.cos(np.radians(bearing)))), length, width, False))
+    boats = [boat_parts(*b, HULLS[i % len(HULLS)]) for i, b in enumerate(boats)]
     if place.get("cars"):
         parks = [g for t, g in osm if t.get("amenity") == "parking" and "building" not in t and g.area]
         m_parks = burn(parks, coarse=True)
@@ -897,13 +906,20 @@ def main():
     z[skirt] = ground[skirt]
     # treetop pixels that the noise filter took off the edge of the trees
     fringe = (distance_transform_edt(~vegetation) < 3 * PX) & ~vegetation & ~m_building & ~m_stone & ~m_deck & (upsample(height, f) > 0.7)
-    z[fringe] = ground[fringe]
+    # lower towards the trees: cutting it off at some distance would leave a round step
+    z[fringe] = np.minimum(z, ground + 0.7 + (distance_transform_edt(~vegetation) / PX) ** 1.5)[fringe]
     m_roads = burn(all_roads)
     parked = m_roads & ~vegetation & ~m_deck & (upsample(height, f) < 3)  # clear cars and signs off the roads
-    z[parked] = ground[parked]
+    # and level across: on slopes their edges would look torn
+    share = np.maximum(gaussian_filter(parked.astype("float32"), 1.5 * PX), 1e-3)
+    z[parked] = (gaussian_filter(np.where(parked, ground, 0), 1.5 * PX) / share)[parked]
     m_pitch = burn(pitches)
     z[m_pitch] = ground[m_pitch]
     z[m_deck] = flat_top(top, deck & (height > 2), f)[m_deck]
+    for t, g in piers:
+        if 0 < g.area < 500:  # small landing stages float: the LiDAR caught them moving
+            at, inside = stamp(g)
+            z[at][inside] = np.median(z[at][inside]) if inside.any() else 0
     for mask, geoms in ((m_building, buildings), (m_stone, stone)):
         z[mask] = flat_top(dsm, (burn(geoms, coarse=True) & (height > 2)) | (walls if geoms is stone else False), f)[mask]
     if place.get("walls") or ruined:
@@ -1074,6 +1090,19 @@ def main():
     if water.any():  # deeper blue away from the shore, for looks: the depth is not measured
         off_shore = 1 - np.exp(-distance_transform_edt(water | m_deck) / PX / 18)  # bridges are no shore
         colour[water] = (colour[water] * (1 - off_shore[water, None] * (0.30, 0.17, 0.09))).astype("uint8")
+
+    if place.get("surf"):  # broken lines of foam along the rocks, invented
+        off_shore = distance_transform_edt(water | m_deck) / PX
+        foam_rng = np.random.default_rng(5)
+
+        def noise(metres):
+            a = gaussian_filter(foam_rng.standard_normal(fine_shape).astype("float32"), metres * PX)
+            return a / a.std()
+        breakers = 0.4 + np.clip(1.1 * noise(2.5) + 0.5 * noise(0.5) + 0.5, 0, 3)
+        second = (np.abs(off_shore - 4.2 - 0.9 * noise(3)) < 0.35 + 0.2 * noise(0.5)) & (noise(4) > 0.2)
+        for foam, strength in ((off_shore < breakers, 0.85), (second, 0.45)):
+            foam = gaussian_filter((foam & water).astype("float32"), 0.12 * PX)[water, None] * strength
+            colour[water] = (colour[water] * (1 - foam) + 255 * foam).astype("uint8")
 
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
     m_paths &= ~z_tidal  # routes over the sand

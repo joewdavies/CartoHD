@@ -79,6 +79,8 @@ SOURCES = {
 # ships: boxes to clear.
 # areas: ground that OSM does not map, as (colour, outline).
 # islands: smallest size (m²) of a real one in the sea, for point clouds with waves in them.
+# moved: buildings that OSM has in the wrong place, as (x, y, metres east, metres north). surf: foam along the shore, invented.
+# moored: ferries, invented, as (x, y, bearing, length, width).
 # models: Swiss 3D buildings (swissBUILDINGS3D) for clean roofs. closeups: middle of each detail image, in metres like the labels.
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
@@ -141,13 +143,16 @@ PLACES = {
                       look=dict(exaggeration=0.6, sun_altitude=52), labels=[
         ("Hudson River", 112, 185, 2.4), ("East River", 1330, 230, 2.6), ("The Battery", 330, 225, 2.2), ("One World Trade Center", 556, 1388, 1.8, "sw"),
         ("9/11 Memorial", 555, 1170, 1.8), ("Wall Street", 860, 660, 1.8), ("Pier 17", 1505, 392, 1.7)]),
-    "alcatraz": dict(source="san_francisco", closeups={"prison": (333, 279), "dock": (483, 255)},
-                     title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550450, 4186458, 551080, 4187030),
-                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock",
+    "alcatraz": dict(source="san_francisco", closeups={"prison": (228, 270), "lighthouse": (350, 180), "dock": (421, 215)},
+                     title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550512, 4186500, 551047, 4186986),
+                     px=8, surf=True, water=0.3, high_tide=0.6, walls="all", steep="rock",
+                     moved=[(550841, 4186695, 13.8, -2.4), (550653, 4186916, 4, -0.3)], stone=[(550854.8, 4186692.6), (550657, 4186915.7)],  # lighthouse and chimney
+                     moored=[(550977, 4186747, 329, 32, 8.5)],
                      areas=[("pedestrian", [(550681, 4186807), (550688, 4186815), (550707, 4186822), (550712, 4186815), (550726, 4186801), (550735, 4186788), (550751, 4186755), (550746, 4186755), (550726, 4186749.5), (550721, 4186751)])],  # recreation yard
                      labels=[
-        ("San Francisco Bay", 120, 90, 3), ("Main Prison", 334, 278, 2.2, "ne"), ("Recreation Yard", 262, 326, 1.7, "sw"), ("Lighthouse", 391, 237, 1.7, "sw"),
-        ("Dock", 535, 300, 1.9), ("Parade Ground", 476, 193, 1.7, "sw"), ("Water Tower", 246, 382, 1.7, "ne")]),
+        ("San Francisco Bay", 95, 60, 3.4), ("Main Prison", 272, 236, 2.7, "ne"), ("Recreation Yard", 200, 284, 2.7, "sw"),
+        ("Lighthouse", 345, 190, 2.7, "se"), ("Dock", 478, 282, 2.7), ("Water Tower", 184, 340, 2.7, "ne"), ("Powerhouse", 124, 410, 2.7, "nw"),
+        ("Warden's House", 362, 202, 2.7, "ne"), ("Agave Trail", 453, 92, 2.7, "se")]),
     "himeji": dict(source="hyogo", closeups={"castle": (450, 308), "blossom": (250, 150), "moat": (150, 367)},
                      title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
                    look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
