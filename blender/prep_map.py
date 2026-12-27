@@ -112,6 +112,7 @@ SOURCES = {
 # blossom: share of the small trees in parks to draw as cherry trees in flower, invented.
 # tapered: glass towers that get narrower, as (x, y, height of the podium): the laser misses their sloping sides.
 # ships: boxes to clear.
+# areas: ground that OSM does not map, as (colour, outline).
 # islands: smallest size (m²) of a real one in the sea, for point clouds with waves in them.
 # basins: water that neither finds, as (highest water level, outline).
 PLACES = {
@@ -165,7 +166,9 @@ PLACES = {
         ("Hudson River", 112, 185, 2.4), ("East River", 1330, 230, 2.6), ("The Battery", 330, 225, 2.2), ("One World Trade Center", 500, 1345, 1.8),
         ("9/11 Memorial", 555, 1170, 1.8), ("Wall Street", 860, 660, 1.8), ("Pier 17", 1505, 392, 1.7)]),
     "alcatraz": dict(source="san_francisco", title="Alcatraz", subtitle="San Francisco Bay, USA", bounds=(550450, 4186458, 551080, 4187030),
-                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock", labels=[
+                     px=6, water=0.3, high_tide=0.6, walls="all", steep="rock",
+                     areas=[("pedestrian", [(550681, 4186807), (550688, 4186815), (550707, 4186822), (550712, 4186815), (550726, 4186801), (550735, 4186788), (550751, 4186755), (550746, 4186755), (550726, 4186749.5), (550721, 4186751)])],  # recreation yard
+                     labels=[
         ("San Francisco Bay", 120, 90, 3), ("Main Prison", 337, 280, 2.2), ("Recreation Yard", 262, 330, 1.7), ("Lighthouse", 392, 215, 1.7),
         ("Dock", 535, 300, 1.9), ("Parade Ground", 462, 196, 1.7), ("Water Tower", 247, 410, 1.7)]),
     "himeji": dict(source="hyogo", title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
@@ -879,6 +882,7 @@ def main():
     stone = [g for g in stone if g.buffer(-4).is_empty or ((dsm - dtm)[burn([g], coarse=True)] > 2.5).mean() > 0.4]
     land = sorted(((land_colour(t), g) for t, g in osm if g.area and "building" not in t and land_colour(t)),
                   key=lambda c: (c[0] in ("pitch", "court"), -c[1].area))
+    land += [(kind, Polygon(o)) for kind, o in place.get("areas", [])]
     pitches = [g for c, g in land if c in ("pitch", "court")]
     lakes = [g for t, g in osm if (t.get("natural") == "water" or t.get("leisure") == "swimming_pool") and g.area]
     lakes += [Polygon(g.coords) for t, g in osm  # ponds that are also tagged as the wall or fence around them

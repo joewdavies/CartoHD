@@ -128,6 +128,7 @@ required. The rest is optional:
 | `blossom` | share of the small trees in parks to draw as cherry trees in flower, from 0 to 1. Invented |
 | `cranes` | `True` to remove construction cranes, for classified point clouds only |
 | `ground` | for open country: the land colour where OSM maps nothing, such as `"field"`. See below |
+| `areas` | ground that OSM does not map: its colour, such as `"pedestrian"` for concrete, and its outline |
 | `not_hedges` | open country only: boxes where tracks or crags look like hedges |
 | `sheep` | how many to scatter in each field, and its outline |
 
