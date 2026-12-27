@@ -127,6 +127,81 @@ def car_mesh():
     return mesh
 
 
+def ferry_mesh(length, width):
+    """A passenger ferry in metres, bow towards +x and the waterline at 0. Shapes invented."""
+    colours = {"hull": "#24476b", "white": "#fbfaf6", "deck": "#c3b89f", "glass": "#2b3640", "floor": "#9fb2bb", "seat": "#2f6f9f", "raft": "#e8672c", "metal": "#6d757c"}
+    names, vertices, faces, kinds = list(colours), [], [], []
+
+    def skin(rings, kind, closed=True):
+        """Join outlines of (x, y, z) of equal length, one above the other, and close the last one."""
+        start, n = len(vertices), len(rings[0])
+        for ring in rings:
+            vertices.extend(ring)
+        for k in range(len(rings) - 1):
+            faces.extend((start + k * n + i, start + k * n + (i + 1) % n, start + (k + 1) * n + (i + 1) % n, start + (k + 1) * n + i) for i in range(n))
+        if closed:
+            faces.append(tuple(range(start + (len(rings) - 1) * n, start + len(rings) * n)))
+        kinds.extend([names.index(kind)] * (len(faces) - len(kinds)))
+
+    def outline(back, front, breadth, z, nose, round_stern=0.08):
+        """Seen from above: straight sides, a curved front that is nose long, slightly rounded corners at the back."""
+        t = np.linspace(0, 1, 40)
+        x = back + (front - back) * t
+        half = np.ones(40)
+        ahead = np.clip((x - (front - nose)) / nose, 0, 1)
+        half *= (1 - ahead ** 2.2) ** 0.8
+        half *= 1 - round_stern * np.clip(1 - (x - back) / 1.2, 0, 1) ** 2
+        side = np.c_[x, half * breadth / 2, np.full(40, z)]
+        return np.r_[side, (side * (1, -1, 1))[::-1]]
+
+    def box(x, y, z0, z1, long, wide, kind):
+        ring = np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)]) * (long / 2, wide / 2) + (x, y)
+        skin([np.c_[ring, np.full(4, z)] for z in (z0, z1)], kind)
+
+    a, b = -length / 2, length / 2
+    bow = length * 0.42
+    skin([outline(a + 0.4, b - 2.2, width * 0.84, -0.6, bow), outline(a, b - 0.2, width * 0.98, 1.3, bow)], "hull")
+    skin([outline(a, b - 0.2, width * 0.98, 1.3, bow), outline(a - 0.05, b, width, 2.5, bow),  # bulwark
+          outline(a + 0.2, b - 0.5, width - 0.5, 2.5, bow), outline(a + 0.2, b - 0.5, width - 0.5, 1.6, bow)], "white", closed=False)
+    skin([outline(a + 0.2, b - 0.5, width - 0.5, 1.6, bow)] * 2, "deck")
+    # saloon with a band of windows, and the open deck on top of it
+    c, d, nose = a + length * 0.07, b - length * 0.2, length * 0.16
+    skin([outline(c, d, width * 0.8, z, nose) for z in (1.6, 2.4)], "white")
+    skin([outline(c - 0.03, d + 0.03, width * 0.8 + 0.06, z, nose) for z in (2.4, 3.5)], "glass")
+    skin([outline(c - 0.4, d + 0.4, width * 0.88, z, nose) for z in (3.8, 4.1)], "white")
+    skin([outline(c - 0.1, d + 0.1, width * 0.82, 4.12, nose)] * 2, "floor")
+    skin([outline(c - 0.4, d + 0.4, width * 0.88, 5.1, nose), outline(c - 0.25, d + 0.25, width * 0.88 - 0.3, 5.1, nose),
+          outline(c - 0.25, d + 0.25, width * 0.88 - 0.3, 4.12, nose)], "white", closed=False)  # railing
+    # wheelhouse
+    front = d - length * 0.03
+    back = front - length * 0.17
+    skin([outline(back, front, width * 0.5, z, 2.2) for z in (4.1, 5.1)], "white")
+    skin([outline(back - 0.02, front + 0.02, width * 0.5 + 0.04, z, 2.2) for z in (5.1, 6.2)], "glass")
+    skin([outline(back - 0.3, front + 0.5, width * 0.58, z, 2.4) for z in (6.3, 6.6)], "white")
+    box((back + front) / 2 - 0.6, 0, 6.6, 9.0, 0.2, 0.2, "metal")
+    box((back + front) / 2 - 0.6, 0, 7.8, 8.0, 0.3, 2.2, "metal")
+    # rows of benches on both sides of the aisle, then an awning, funnels and life rafts
+    for x in np.arange(c + 1.2, back - 3.6, 1.15):
+        for side in (-1, 1):
+            box(x, side * width * 0.215, 4.12, 4.6, 0.5, width * 0.27, "seat")
+            box(x - 0.25, side * width * 0.215, 4.6, 5.0, 0.12, width * 0.27, "seat")
+    box(back - 1.6, 0, 6.0, 6.15, 3.0, width * 0.7, "white")
+    for side in (-1, 1):
+        for x in (back - 2.9, back - 0.4):
+            box(x, side * width * 0.32, 4.1, 6.0, 0.12, 0.12, "metal")
+        box(back - 1.6, side * width * 0.2, 6.15, 7.3, 1.3, 0.8, "hull")
+        box(back - 1.6, side * width * 0.2, 7.3, 7.35, 0.9, 0.45, "metal")
+        for x in (front + 1.0, a + length * 0.045):
+            box(x, side * width * 0.27, 1.6 if x < c else 4.12, 2.3 if x < c else 4.7, 1.0, 0.6, "raft")
+    box(b - length * 0.13, 0, 1.6, 2.2, 1.3, 0.9, "metal")  # winch
+    mesh = bpy.data.meshes.new("ferry")
+    mesh.from_pydata([tuple(map(float, v)) for v in vertices], [], faces)
+    for name, colour in colours.items():
+        mesh.materials.append(new_material(name, colour, 0.5, 0.3))
+    mesh.polygons.foreach_set("material_index", kinds)
+    return mesh
+
+
 def tile_courses(material, colour, metre):
     """Faint lines of equal height on sloping roofs."""
     tree = material.node_tree
@@ -195,5 +270,8 @@ def add_objects(folder, ground, corner, metre, exaggeration):
         car = car_mesh()
         for x, y, z, angle in data["cars"]:
             add(car, np.array((x, y, z)), np.ones(3), angle + math.pi * rng.integers(2), linear(CARS[rng.integers(len(CARS))]))
+
+    for x, y, z, angle, length, width in data["ferries"]:
+        add(ferry_mesh(length, width), np.array((x, y, z)), np.ones(3), angle, np.ones(3))
 
     wet(ground, os.path.join(folder, "water.png"), metre)

@@ -430,10 +430,6 @@ def boat_parts(middle, axis, length, width, mast, hull_colour):
 
     def block(start, end, breadth):  # along the boat, from -0.5 at the stern to 0.5 at the bow
         return rectangle(middle + axis * length * (start + end) / 2, axis, length * (end - start), width * breadth)
-    if length > 20:  # ferry
-        return [(hull, "#2f5d8c", 1.5), (hull.buffer(-0.5), "#f6f3ec", 1.7),
-                (block(-0.43, 0.27, 0.78), "#46525c", 4.0), (block(-0.42, 0.25, 0.7), "#ffffff", 4.3),
-                (block(-0.05, 0.2, 0.5), "#46525c", 6.4), (block(-0.04, 0.18, 0.42), "#ffffff", 6.7)]
     parts = [(hull, hull_colour, 0.9)]
     if length < 6:  # open dinghy
         return parts + [(hull.buffer(-0.25), "#b99a72", 0.5), (block(-0.12, 0.0, 0.8), "#e9dcc3", 0.8)]
@@ -848,8 +844,6 @@ def main():
         pontoons = [find_pontoon(g, height, bounds, cell) for t, g in piers if t.get("floating") == "yes" and not g.area]
         pontoons = [g for g in pontoons if g]
         assert boats, "no boats found"
-    for x, y, bearing, length, width in place.get("moored", []):
-        boats.append((np.array((x, y)), np.array((np.sin(np.radians(bearing)), np.cos(np.radians(bearing)))), length, width, False))
     boats = [boat_parts(*b, HULLS[i % len(HULLS)]) for i, b in enumerate(boats)]
     if place.get("cars"):
         parks = [g for t, g in osm if t.get("amenity") == "parking" and "building" not in t and g.area]
@@ -883,11 +877,12 @@ def main():
         dsm = np.where(binary_dilation(small) & (height < 1.5), dtm, dsm)
 
     m_building = burn(buildings)
+    stages = [g for t, g in piers if 0 < g.area < 500]  # small landing stages float: the LiDAR caught them moving
     # bridges are wider than their OSM line: add what lies beside it at the same height, with a clean edge
     m_deck, deck, top = burn(decks), burn(decks, coarse=True), dsm
     if (deck & (height > 2)).any():
         i, j = distance_transform_edt(~(deck & (height > 2)), return_distances=False, return_indices=True)
-        beside = burn([g.buffer(6) for g in decks], coarse=True) & (height > 2) & (np.abs(dsm - dsm[i, j]) < 1.5)
+        beside = burn([g.buffer(6) for g in decks if g not in stages], coarse=True) & (height > 2) & (np.abs(dsm - dsm[i, j]) < 1.5)
         deck |= beside & ~green & ~burn([g.buffer(1) for g in buildings + stone], coarse=True)
         m_deck |= (gaussian_filter(upsample(deck, f), PX) > 0.5) & ~vegetation & ~m_building
         top = median_filter(dsm[i, j], 2 * round(2 / cell) + 1)  # without cars, lamps and railings
@@ -916,10 +911,9 @@ def main():
     m_pitch = burn(pitches)
     z[m_pitch] = ground[m_pitch]
     z[m_deck] = flat_top(top, deck & (height > 2), f)[m_deck]
-    for t, g in piers:
-        if 0 < g.area < 500:  # small landing stages float: the LiDAR caught them moving
-            at, inside = stamp(g)
-            z[at][inside] = np.median(z[at][inside]) if inside.any() else 0
+    for g in stages:
+        at, inside = stamp(g)
+        z[at][inside] = np.median(z[at][inside]) if inside.any() else 0
     for mask, geoms in ((m_building, buildings), (m_stone, stone)):
         z[mask] = flat_top(dsm, (burn(geoms, coarse=True) & (height > 2)) | (walls if geoms is stone else False), f)[mask]
     if place.get("walls") or ruined:
@@ -1105,7 +1099,7 @@ def main():
             colour[water] = (colour[water] * (1 - foam) + 255 * foam).astype("uint8")
 
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
-    m_paths &= ~z_tidal  # routes over the sand
+    m_paths &= ~z_tidal & ~burn(stages)  # routes over the sand
     m_kinds = [(burn(geoms), kind) for kind, geoms in roads]
 
     def paint_transport(where):
@@ -1162,8 +1156,9 @@ def main():
     Image.fromarray(colour).save(os.path.join(out, "colour.png"))
     Image.fromarray(open_water.astype("uint8") * 255).save(os.path.join(out, "water.png"))
     cars = [(x, y, ground[int((fine_shape[0] / PX - y) * PX), int(x * PX)], np.arctan2(a[1], a[0])) for (x, y), a in ((m - bounds[:2], a) for m, a in cars)]
+    ferries = [(x - bounds[0], y - bounds[1], water_level, np.radians(90 - bearing), length, width) for x, y, bearing, length, width in place.get("moored", [])]
     np.savez(os.path.join(out, "objects.npz"), trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
-             cars=np.reshape(cars, (-1, 4)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
+             cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
     print(f"{name}: {fine_shape[1]}x{fine_shape[0]} px, height {z.min():.1f} to {z.max():.1f} m, "
           f"buildings {m_building.mean():.1%}, vegetation {vegetation.mean():.1%}, water {water.mean():.1%}")
 

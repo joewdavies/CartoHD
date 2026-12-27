@@ -5,7 +5,7 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyproj import Transformer
 
 from places import BUILDINGS_CREDIT, OSM_CREDIT, PLACES, SOURCES
@@ -54,6 +54,11 @@ def pen_stroke(a, b, seed):
 
 margin, band = round(4 * u), round(15 * u)
 page = Image.new("RGB", (w + 2 * margin, h + margin + band), PAPER)
+# a soft shadow on the paper, away from the sun of the map
+shadow = Image.new("L", page.size)
+offset = margin + 0.55 * u
+ImageDraw.Draw(shadow).rectangle((offset, offset, offset + w, offset + h), fill=130)
+page.paste(INK, mask=shadow.filter(ImageFilter.GaussianBlur(0.8 * u)))
 page.paste(art, (margin, margin))
 draw = ImageDraw.Draw(page)
 draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline=INK, width=max(1, round(0.08 * u)))
