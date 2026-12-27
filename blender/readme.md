@@ -88,14 +88,15 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
+  `florence`, `edinburgh`,
   `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
 - Light and vertical exaggeration are at the top of `render_map.py`.
 
-- Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castles, town walls, churches and
-  cathedrals in stone.
+- Colours: roads by class, OSM land cover (parks, pitches, courts, fields...), castle walls and towers, town walls and
+  ruins in stone, all other buildings in one roof colour.
 - `labels` in `PLACES` are the handwritten place names. Trees are split at the treetops, each with its own green.
   The ripples and the darker blue away from the shore are decoration, not measurements.
 - `boats` and `cars` in `PLACES` draw what the LiDAR saw on the water and in the car parks. Position, direction and
@@ -116,7 +117,7 @@ required. The rest is optional:
 | `basins` | water that is missing otherwise: highest water level and outline |
 | `boats`, `cars` | `True` to draw them |
 | `boatyards`, `not_boats` | outlines of places on land with boats, and boxes where things only look like boats |
-| `stone` | a point inside each extra building to draw in stone, like the churches |
+| `stone` | a point inside each extra building to draw in stone, such as monuments |
 | `walls` | `True` to also draw city walls that OSM maps as lines |
 | `cranes` | `True` to remove construction cranes, for classified point clouds only |
 | `ground` | for open country: the land colour where OSM maps nothing, such as `"field"`. See below |
@@ -139,6 +140,8 @@ The sheep are invented, and drawn about three times life size. For example:
 |---|---|---|---|
 | `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `england` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
+| `scotland` | 0.5 m surface and terrain models, only the two sheets around Edinburgh so far | OpenStreetMap outlines, height | automatic, only the map area |
+| `florence` | 0.5 m surface and terrain models of the city | OpenStreetMap outlines, height | automatic, 500 m tiles |
 | `rhineland` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `france` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `luxembourg` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
