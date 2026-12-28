@@ -8,6 +8,7 @@ BUILDINGS_CREDIT = "Some buildings: Microsoft (ODbL), via Overture Maps."
 EA = "https://environment.data.gov.uk/spatialdata/{}/wcs?service=WCS&version=2.0.1&request=GetCoverage&format=image/tiff&CoverageId={}"
 IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:2154&FORMAT=image/geotiff&LAYERS=IGNF_LIDAR-HD_{}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93"
 SCOT = "https://srsp-open-data.s3.eu-west-2.amazonaws.com/lidar/phase-5/{}/27700/gridded/{}_50CM_{}_PHASE5.tif"
+AHN = "https://service.pdok.nl/rws/ahn/wcs/v1_0?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&CRS=EPSG:28992&FORMAT=GEOTIFF&COVERAGE={}_05m"
 USGS = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{}/ept.json"
 SOURCES = {
     "wales": dict(crs=27700, cell=1, cogs={
@@ -24,6 +25,7 @@ SOURCES = {
         credit="LiDAR: © Crown copyright Scottish Government, SEPA and Scottish Water, Open Government Licence."),
     "france": dict(crs=2154, cell=0.5, cogs={"dsm": IGN.format("MNS"), "dtm": IGN.format("MNT")},
         credit="LiDAR HD: © IGN, Licence Ouverte 2.0."),
+    "netherlands": dict(crs=28992, cell=0.5, cogs={"dsm": AHN.format("dsm"), "dtm": AHN.format("dtm")}, credit="LiDAR: AHN, via PDOK."),
     # 1 km tiles, named after their lower-left corner
     "rhineland": dict(crs=25832, cell=1, cogs={
         "dsm": "https://geobasis-rlp.de/data/dom1/current/tif/dom1_32_{}_{}_1_rp_2025.tif",
@@ -204,6 +206,12 @@ PLACES = {
                    ramparts=318, blossom=0.75, seal="竹田城跡", **ANIME, cloud_sea=(292, 322),
                    herons=[(232, 150, 372, 0.7, 7), (221, 153, 370, 0.65, 6.5), (228, 139, 373, 0.78, 7), (210, 155, 369, 0.6, 6.5), (222, 128, 371, 0.75, 6.5)],
                    labels=[("Keep Site", 163, 217, 2.8, "ne"), ("North Bailey", 306, 281, 2.8, "ne"), ("South Bailey", 158, 97, 2.8, "se"), ("Flower Residence", 104, 254, 2.8, "nw")]),
+    "naarden": dict(source="netherlands", title="Naarden", subtitle="North Holland, Netherlands", bounds=(138990, 478035, 140310, 479225),
+                    cars=True, walls=True, stone=[(139455.4, 478907.2)], labels=[
+        ("Grote Kerk", 694, 627, 2.4, "ne"), ("Utrechtse Poort", 903, 583, 2.2, "se"), ("Oude Haven", 703, 828, 2.1, "ne")]),
+    "carcassonne": dict(source="france", title="Carcassonne", subtitle="Occitanie, France", bounds=(647835, 6234051, 648555, 6234711),
+                        px=6, cars=True, walls=12, stone=[(648401, 6234392), (648148, 6234296), (648426.4, 6234370.6)], labels=[
+        ("Château Comtal", 379, 379, 2.6, "nw"), ("Basilique Saint-Nazaire", 352, 162, 2.4, "se"), ("Porte Narbonnaise", 566, 341, 2.4, "se")]),
     "florence": dict(source="florence", closeups={"duomo": (750, 1288), "ponte-vecchio": (512, 750), "palazzo-vecchio": (725, 862)},
                      title="Florence", subtitle="Tuscany, Italy", bounds=(680850, 4847850, 682500, 4849450), cars=True,
                      labels=[

@@ -88,7 +88,7 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
-  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `itsukushima`, `kiyomizu`, `todaiji`, `ronda`, `toledo`.
+  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `itsukushima`, `kiyomizu`, `todaiji`, `naarden`, `carcassonne`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
@@ -166,6 +166,7 @@ The sheep are invented, and drawn about three times life size. For example:
 | `wales` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `england` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `scotland` | 0.5 m surface and terrain models, only the two sheets around Edinburgh so far | OpenStreetMap outlines, height | automatic, only the map area |
+| `netherlands` | 0.5 m surface and terrain models (AHN), without heights for water: it gets the lowest level on the map, so choose flat land | OpenStreetMap outlines, height | automatic, only the map area |
 | `florence` | 0.5 m surface and terrain models of the city | OpenStreetMap outlines, height | automatic, 500 m tiles |
 | `rhineland` | 1 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |
 | `france` | 0.5 m surface and terrain models | OpenStreetMap outlines, height | automatic, only the map area |

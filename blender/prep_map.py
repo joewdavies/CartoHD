@@ -321,7 +321,7 @@ def read_cog(url, path, bounds, cell, tile):
             r = requests.get(url, params={"subset": [f"E({bounds[0]},{bounds[2]})", f"N({bounds[1]},{bounds[3]})"]}, timeout=120)
             r.raise_for_status()
             url = rasterio.MemoryFile(r.content)
-        elif "/wms-r/" in url:
+        elif "/wms-r/" in url or "pdok" in url:
             rows, cols = grid(bounds, cell)[0]
             r = requests.get(url, params={"BBOX": ",".join(map(str, bounds)), "WIDTH": cols, "HEIGHT": rows}, timeout=120)
             r.raise_for_status()
@@ -338,10 +338,22 @@ def read_cog(url, path, bounds, cell, tile):
             url = "/vsicurl/" + url
         with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"), rasterio.open(url) as src:
             z = src.read(1, window=from_bounds(*bounds, src.transform)).astype("float32")
+        gaps = z > 1e30  # Dutch: water in both models, buildings in the terrain
+        z[gaps] = 0
         if z.shape != grid(bounds, cell)[0] or (z < -1000).any():
             sys.exit("the LiDAR does not fully cover these bounds, choose another area")
+        z[gaps] = -9999
         write(path, z, bounds, cell, nodata=-9999)
     return read(path)
+
+
+def fill_gaps(dsm, dtm):
+    """Dutch models: no height for water, nor for the ground under buildings. The land is flat, so all water is at the lowest level."""
+    assert (dtm != -9999).any(), "no terrain here"
+    dtm = dtm.copy()
+    dtm[binary_opening(dsm == -9999, np.ones((9, 9)))] = np.percentile(dtm[dtm != -9999], 1)
+    dtm = fillnodata(dtm, dtm != -9999, max_search_distance=400)
+    return np.maximum(np.where(dsm == -9999, dtm, dsm), dtm), dtm
 
 
 def swiss_tiles(stac, bounds, ending, crs=2056):
@@ -528,6 +540,11 @@ def find_roofs(dsm, height, where, transform):
             box_ = g.minimum_rotated_rectangle
             found.append((box_ if g.area > 0.65 * box_.area else g.simplify(1.2)).buffer(0.5, join_style="mitre"))
     return found
+
+
+def is_rough(dsm, n):
+    """Tree crowns, unlike roofs. n: pixels per metre."""
+    return uniform_filter(np.abs(dsm - uniform_filter(dsm, 2 * n + 1)), 4 * n + 1) > 0.25
 
 
 def fill_pits(dsm, inside, size):
@@ -838,10 +855,17 @@ def main():
         if "tokyo" in source:
             read_tokyo(source["tokyo"], out, bounds, cell)
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
+        if (dsm == -9999).any() or (dtm == -9999).any():
+            dsm, dtm = fill_gaps(dsm, dtm)
     osm = [(t, g) for t, g in read_osm(bounds, out, source["crs"])
            if t.get("building") != "no" and t.get("location") != "underground" and t.get("parking") != "underground"]
     for x, y, east, north in place.get("moved", []):
         osm = [(t, translate(g, east, north) if "building" in t and g.area and g.distance(Point(x, y)) < 0.5 else g) for t, g in osm]
+    dtm = dtm.copy()
+    for t, g in osm:  # a gate stands on the road, not on the rampart around it
+        gate = rasterize([g], out_shape=dtm.shape, transform=grid(bounds, cell)[1]).astype(bool) if t.get("historic") == "city_gate" and g.area else None
+        if gate is not None and gate.any():
+            dtm[gate] = np.minimum(dtm[gate], np.percentile(dtm[binary_dilation(gate, iterations=round(2 / cell))], 5))
     models_3d = [Point(bounds[0] + x, bounds[1] + y).buffer(r) for r, key in ((9, "torii"), (3, "pagodas"), (3, "halls")) for x, y, *_ in place.get(key, [])]
     osm = [(t, g) for t, g in osm if not ("building" in t and any(map(g.intersects, models_3d)))]
     coarse_shape, coarse_tf = grid(bounds, cell)
@@ -876,6 +900,9 @@ def main():
         return (t.get("building") == "castle" or t.get("wall") == "castle_wall" or t.get("barrier") == "wall" or t.get("barrier") == "city_wall"
                 or (t.get("historic") == "city_gate" and not place.get("tiled_gates")) or is_fort(t) or t.get("tower:type") == "defensive")
 
+    ramparts = covered([g for t, g in osm if t.get("barrier") == "city_wall" and g.area])
+    osm = [({**t, "building": "castle"} if "building" in t and g.area and ("defensive_works" in t or "historic" in t and ramparts(g) > g.area / 2) else t, g)
+           for t, g in osm]  # pieces of the ramparts mapped as buildings
     # widened a little: many walls are barely 1 LiDAR pixel thick
     stone = [g.buffer(0.4) for t, g in osm if is_stone(t) and g.area]
     buildings = [g for t, g in osm if "building" in t and t.get("man_made") != "bridge" and not is_stone(t) and g.area and t.get("historic") != "ship"
@@ -949,7 +976,8 @@ def main():
     decks += [g.buffer((ROADS.get(t.get("highway"), (None, 3))[1] / 2 + CASING), cap_style="flat") for t, g in osm
               if t.get("bridge", "no") != "no" and not g.area]
     # OSM also maps parts of bridges and castles as plain buildings: colour them like what they belong to
-    castles = unary_union([g for t, g in osm if t.get("historic") == "castle" and not is_fort(t) and g.area and t.get("building", "castle") == "castle"])
+    castles = unary_union([g for t, g in osm if t.get("historic") == "castle" and not is_fort(t) and 0 < g.area < 2e5  # larger: a fortified town
+                           and t.get("building", "castle") == "castle"])
     on_castle, on_deck, on_either = covered([castles]), covered(decks[:]), covered(decks + [castles])
     marked = [Point(p) for p in place.get("stone", [])]
     # the walls and towers of a castle are stone, the buildings inside have tiled roofs. Small ones are turrets, thin ones walls
@@ -966,6 +994,8 @@ def main():
     # wide old fortifications that are mostly grass: not built up
     if place.get("ramparts"):  # some mapped huts are gone or newer than the LiDAR
         buildings = [g for g in buildings if ((dsm - dtm)[burn([g], coarse=True)] > 1.5).mean() > 0.7]
+    woods, bumpy = covered([g for t, g in osm if land_colour(t) == "wood" and g.area]), is_rough(dsm, n)
+    buildings = [g for g in buildings if woods(g) < g.area / 2 or bumpy[burn([g], coarse=True)].mean() < 0.8]  # hidden by the trees
     stone = [g for g in stone if g.buffer(-4).is_empty or ((dsm - dtm)[burn([g], coarse=True)] > 2.5).mean() > 0.4]
     land = sorted(((land_colour(t), g) for t, g in osm if g.area and "building" not in t and land_colour(t)),
                   key=lambda c: (c[0] in ("pitch", "court"), -c[1].area))
@@ -1001,7 +1031,7 @@ def main():
         green = trees & (height > 1)
     else:
         # smooth tall surfaces are ramps, unmapped roofs or boats, not trees
-        rough = uniform_filter(np.abs(dsm - uniform_filter(dsm, 2 * n + 1)), 4 * n + 1) > 0.25
+        rough = is_rough(dsm, n)
         free = (height > 1.5) & ~burn([g.buffer(3.5) for g in stone] + [g.buffer(1.5) for g in buildings + decks] + ruined, coarse=True)
         green = free & rough
         green |= free & binary_fill_holes(green)  # smooth treetops
