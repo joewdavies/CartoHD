@@ -183,16 +183,16 @@ def torii_mesh():
     return b.mesh("torii", {"red": "#e8482c", "bark": "#8d6246", "white": "#f6ead8", "gold": "#e2b04a"})
 
 
-def pagoda_mesh():
-    """A pagoda of five storeys, 28 m high."""
-    b = Builder()
-    for k in range(5):
+def pagoda_mesh(storeys):
+    """A pagoda: 28 m high with five storeys, 21 m with three."""
+    b, n = Builder(), int(storeys)
+    for k in range(n):
         edge, outer, wall = 4 + 3.7 * k, 7.2 - 0.95 * k, 3 - 0.22 * k
         b.grid([outline((wall, wall), edge - 3.6), outline((wall, wall), edge + 0.2)], "plaster", closed=True)
-        inner = 0.25 if k == 4 else wall
-        skirt(b, (inner, inner), edge + (3.2 if k == 4 else 1.7), (outer, outer), edge)
-    column(b, 0, 0, 21.5, 29, 0.35, 0.12, "gold")
-    for z in np.linspace(23.5, 27, 7):
+        inner = 0.25 if k == n - 1 else wall
+        skirt(b, (inner, inner), edge + (3.2 if k == n - 1 else 1.7), (outer, outer), edge)
+    column(b, 0, 0, edge + 2.7, edge + 10.2, 0.35, 0.12, "gold")
+    for z in np.linspace(edge + 4.7, edge + 8.2, 7):
         column(b, 0, 0, z, z + 0.2, 0.75, 0.75, "gold")
     return b.mesh("pagoda", {"tile": "#8d6246", "joint": "#a87a58", "plaster": "#e8482c", "gold": "#e2b04a"})
 

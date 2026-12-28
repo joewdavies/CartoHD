@@ -90,7 +90,7 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', blossom' if 'blossom' in place else ''}{', autumn colours' if 'autumn' in place else ''}{', stone pattern' if 'ramparts' in place else ''}{(', petals' if 'petals' in place else '') + (', boats' if 'rowboats' in place else '')}{(', clouds' if 'clouds' in place or 'cloud_sea' in place else '') + (', birds' if 'herons' in place else '')}{', castle details' if 'keep' in place else ''}{', tree positions, roofs, gate, pagoda' if 'torii' in place else ''}."
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', blossom' if 'blossom' in place else ''}{', autumn colours' if 'autumn' in place else ''}{', stone pattern' if 'ramparts' in place else ''}{(', petals' if 'petals' in place else '') + (', boats' if 'rowboats' in place else '')}{(', clouds' if 'clouds' in place or 'cloud_sea' in place else '') + (', birds' if 'herons' in place else '')}{', castle details' if 'keep' in place else ''}{(', tree positions, roofs' if 'modelled' in source else '') + (', gate' if 'torii' in place else '') + (', pagoda' if 'pagodas' in place else '')}."
 draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source and "modelled" not in source else note,
           font=handwriting(1.12), fill=SOFT, anchor="rs")
 
@@ -145,6 +145,9 @@ for i, (what, (east, north)) in enumerate(place.get("closeups", {}).items(), 1):
     x = min(max(round(east * px_per_m) - SIDE // 2, 0), w - SIDE)
     y = min(max(round(h - north * px_per_m) - SIDE // 2, 0), h - SIDE)
     detail = art.crop((x, y, x + SIDE, y + SIDE))
+    nearer = os.path.join(folder, f"closeup_{what}.png")  # rendered separately
+    if os.path.exists(nearer):
+        detail = Image.open(nearer).convert("RGB").resize((SIDE, SIDE), Image.LANCZOS)
     tag(detail, SIDE - 40, SIDE - 40, 72)
     save_small(detail, f"closeup{i}_{what}", 980_000)
 print("saved the poster and post images of", name)

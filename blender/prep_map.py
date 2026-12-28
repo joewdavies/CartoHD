@@ -211,10 +211,10 @@ def read_tokyo(url, out, bounds, cell):
     os.remove(paths[0] + ".part")
 
 
-def roof_height(g, x, y, slope):
+def roof_height(g, x, y, slope, hipped=False):
     """Height above the eaves of a pitched roof: with gables on a rectangle, else hipped."""
     frame = g.minimum_rotated_rectangle
-    if g.area > 0.85 * frame.area:
+    if g.area > 0.85 * frame.area and not hipped:
         a, b, c = (np.array(p) for p in frame.exterior.coords[:3])
         if np.linalg.norm(b - a) < np.linalg.norm(c - b):
             a, b, c = b, c, a + c - b
@@ -225,7 +225,7 @@ def roof_height(g, x, y, slope):
     return slope * shapely_distance(points(x, y), g.exterior)
 
 
-def model_surface(out, bounds, cell, crs):
+def model_surface(out, bounds, cell, crs, platforms=()):
     """For places without an open surface model: the 1 m terrain of Japan's mapping agency, estimated canopy heights,
     and roofs modelled on the outlines in OSM. The sea has no terrain and is put at -1 m."""
     paths = [os.path.join(out, n + ".tif") for n in ("dsm", "dtm", "canopy")]
@@ -253,6 +253,10 @@ def model_surface(out, bounds, cell, crs):
     reproject(mosaic, terrain, src_transform=from_origin(cols[0] * size - half, half - rows[0] * size, size / 256, size / 256), src_crs=3857,
               dst_transform=tf, dst_crs=crs, src_nodata=np.nan, dst_nodata=np.nan, resampling=Resampling.bilinear)
     sea = np.isnan(terrain)
+    lab, _ = label(sea)
+    ponds = sea & (np.bincount(lab.ravel()) < 5000 / cell ** 2)[lab]
+    terrain = fillnodata(np.where(sea, -9999, terrain).astype("float32"), ~sea, max_search_distance=200)
+    sea &= ~ponds
     assert sea.mean() < 0.9, "no terrain here"
     terrain[sea] = -1
     x, y = Transformer.from_crs(crs, 4326, always_xy=True).transform((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
@@ -274,7 +278,12 @@ def model_surface(out, bounds, cell, crs):
     canopy[sea] = 0
     surface = terrain + canopy
     for t, g in osm:
-        if "building" not in t or not g.area or g.geom_type != "Polygon":
+        if t.get("bridge", "no") != "no" and g.geom_type == "LineString":
+            ends = [terrain[min(shape_[0] - 1, max(0, int((bounds[3] - b) / cell))), min(shape_[1] - 1, max(0, int((a - bounds[0]) / cell)))]
+                    for a, b in (g.coords[0], g.coords[-1])]
+            on = contains_xy(g.buffer(ROADS.get(t.get("highway"), (None, 3))[1] / 2 + CASING), px, py)
+            surface[on] = np.maximum(terrain[on], max(ends))
+        if "building" not in t or t["building"] == "pagoda" or not g.area or g.geom_type != "Polygon":
             continue
         x0, y0, x1, y1 = g.bounds
         at = (slice(max(0, int((bounds[3] - y1) / cell)), max(0, int((bounds[3] - y0) / cell) + 1)), slice(max(0, int((x0 - bounds[0]) / cell)), max(0, int((x1 - bounds[0]) / cell) + 1)))
@@ -286,14 +295,20 @@ def model_surface(out, bounds, cell, crs):
         storeys = float(t.get("building:levels", 1 if shrine or g.area < 40 else 2))
         eaves = floor + (3 + g.area / 400 if shrine else 2.9 * storeys)
         flat = storeys > 3 or t["building"] in ("hotel", "university", "school")
-        roof = eaves + (0 if flat else roof_height(g, px[at], py[at], 0.62 if shrine else 0.48))
+        if any(g.contains(Point(bounds[0] + east, bounds[1] + north)) for east, north, _ in platforms):
+            continue
+        roof = eaves + (0 if flat else roof_height(g, px[at], py[at], 0.62 if shrine else 0.48, t.get("roof:shape") in ("hipped", "pyramidal")))
         surface[at] = np.where(inside, roof, np.where(eave, np.maximum(surface[at], eaves), surface[at]))
+    for east, north, level in platforms:
+        g = next(g for t, g in osm if "building" in t and g.area and g.contains(Point(bounds[0] + east, bounds[1] + north)))
+        inside = contains_xy(g, px, py)
+        surface[inside] = level + np.where(contains_xy(g.buffer(-0.5), px, py), 0, 1.1)[inside]  # with a railing
     for path, z in zip(paths, (surface, terrain, canopy)):
         write(path, z.astype("float32"), bounds, cell, nodata=-9999)
 
 
 def is_shrine(t):
-    return t.get("building") == "shrine" or (t.get("building") == "roof" and t.get("layer") == "2")
+    return t.get("building") in ("shrine", "gatehouse") or (t.get("building") == "roof" and t.get("layer") == "2")
 
 
 def read_cog(url, path, bounds, cell, tile):
@@ -819,7 +834,7 @@ def main():
             dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
     else:
         if "modelled" in source:
-            model_surface(out, bounds, cell, source["crs"])
+            model_surface(out, bounds, cell, source["crs"], place.get("platforms", []))
         if "tokyo" in source:
             read_tokyo(source["tokyo"], out, bounds, cell)
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
@@ -1094,6 +1109,8 @@ def main():
     m_pitch = burn(pitches)
     z[m_pitch] = ground[m_pitch]
     z[m_deck] = flat_top(top, deck & (height > 2), f)[m_deck]
+    low = m_deck & (upsample(distance_transform_edt(~(deck & (height > 2))) * cell, f) > 6)  # little bridges, far from any high one
+    z[low] = ground[low] + 0.6
     for g in stages:
         at, inside = stamp(g)
         z[at][inside] = np.median(z[at][inside]) if inside.any() else 0
@@ -1333,7 +1350,7 @@ def main():
     leaves = rgb("vegetation") * np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
     colour[vegetation] = np.clip(colour[vegetation] * (0.72, 0.82, 0.72), 0, 255).astype("uint8")  # dark below the trees
     if "blossom" in place:  # cherry trees: a share of the small trees in parks, invented
-        park = burn([g for t, g in osm if (t.get("leisure") in ("park", "garden") or t.get("castle_type")) and g.area]).ravel()[summits]
+        park = burn([g for t, g in osm if (t.get("leisure") in ("park", "garden") or t.get("castle_type") or t.get("landuse") == "religious") and g.area]).ravel()[summits]
         pink = park & (canopy.ravel()[summits] < (16 if place.get("ramparts") else 9)) & (rng.random(n_trees) < place["blossom"])
         if place.get("blossom_bank"):  # most of the trees that lean over the water: distance (m)
             pink |= (distance_transform_edt(~water).ravel()[summits] < place["blossom_bank"] * PX) & (rng.random(n_trees) < 0.85)
@@ -1359,6 +1376,16 @@ def main():
         paint(stage & ~m_building, "stage")
         z[(veranda | stage) & ~m_building] = 2.2
         water &= ~(veranda | stage)
+        for east, north, _ in place.get("platforms", []):  # planks along the longer side
+            g = next(g for g in buildings if g.contains(Point(bounds[0] + east, bounds[1] + north)))
+            m = burn([g])
+            i, j = np.nonzero(m)
+            a, b, c = (np.array(p) for p in g.minimum_rotated_rectangle.exterior.coords[:3])
+            across = (c - b if np.linalg.norm(b - a) > np.linalg.norm(c - b) else b - a)
+            across /= np.linalg.norm(across)
+            plank = ((bounds[0] + j / PX) * across[0] + (bounds[3] - i / PX) * across[1]) / 0.7
+            shade = np.random.default_rng(5).uniform(0.88, 1.08, 1000)[np.floor(plank).astype(int) % 1000] * np.where(plank % 1 < 0.14, 0.7, 1)
+            colour[m] = np.clip(np.array(rgb("stage")) * shade[:, None], 0, 255).astype("uint8")
     paint(m_stone, "stone")
     if "keep" in COLOURS:
         paint(m_stone & burn([g.buffer(1) for t, g in osm if t.get("building") == "castle"]), "keep")
@@ -1424,7 +1451,7 @@ def main():
             if len(rowboats) < count and area.contains(Point(x, y)) and off_shore[i, j] > 7 and all(np.hypot(x - b[0], y - b[1]) > 12 for b in rowboats):
                 rowboats.append((x, y, z[i, j], rng.uniform(0, 2 * np.pi)))
         assert len(rowboats) == count, "no room for the rowing boats"
-    np.savez(os.path.join(out, "objects.npz"), torii=np.reshape(place.get("torii", []), (-1, 5)), pagodas=np.reshape(place.get("pagodas", []), (-1, 5)),
+    np.savez(os.path.join(out, "objects.npz"), torii=np.reshape(place.get("torii", []), (-1, 5)), pagodas=np.reshape(place.get("pagodas", []), (-1, 6)),
              rowboats=np.reshape(rowboats, (-1, 4)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
              cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), keep=np.reshape(place.get("keep", []), (-1, 4)),
              herons=np.reshape(place.get("herons", []), (-1, 5)), clouds=np.reshape(place.get("clouds", []), (-1, 5)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
