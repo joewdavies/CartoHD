@@ -3,6 +3,7 @@ colour.png (flat map colours, no shading), water.png and objects.npz (trees, car
 Run as: python prep_map.py conwy, or make.py for all steps. See readme.md.
 """
 import glob
+import io
 import json
 import os
 import shutil
@@ -21,13 +22,15 @@ from rasterio.features import rasterize, shapes
 from rasterio.fill import fillnodata
 from rasterio.merge import merge
 from rasterio.transform import from_origin
+from rasterio.warp import reproject
 from rasterio.windows import from_bounds
 from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, binary_opening, binary_propagation, correlate, distance_transform_edt, find_objects, gaussian_filter, grey_opening, label,
                            maximum_filter, median_filter, minimum_filter, uniform_filter, zoom)
 from scipy.cluster.vq import kmeans2
 from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
-from shapely import STRtree, contains_xy
+from shapely import STRtree, contains_xy, points
+from shapely import distance as shapely_distance
 from scipy.interpolate import LinearNDInterpolator
 from shapely.geometry import LineString, MultiPoint, Polygon, box, shape, Point
 from shapely.affinity import translate
@@ -206,6 +209,91 @@ def read_tokyo(url, out, bounds, cell):
         z = np.where(z == -9999, fillnodata(z, z != -9999, max_search_distance=200), z)
         write(path, z, bounds, cell, nodata=-9999)
     os.remove(paths[0] + ".part")
+
+
+def roof_height(g, x, y, slope):
+    """Height above the eaves of a pitched roof: with gables on a rectangle, else hipped."""
+    frame = g.minimum_rotated_rectangle
+    if g.area > 0.85 * frame.area:
+        a, b, c = (np.array(p) for p in frame.exterior.coords[:3])
+        if np.linalg.norm(b - a) < np.linalg.norm(c - b):
+            a, b, c = b, c, a + c - b
+        along = (b - a) / np.linalg.norm(b - a)
+        off = np.abs((x - a[0]) * along[1] - (y - a[1]) * along[0])
+        width = np.linalg.norm(c - b)
+        return slope * np.clip(np.minimum(off, width - off), 0, None)
+    return slope * shapely_distance(points(x, y), g.exterior)
+
+
+def model_surface(out, bounds, cell, crs):
+    """For places without an open surface model: the 1 m terrain of Japan's mapping agency, estimated canopy heights,
+    and roofs modelled on the outlines in OSM. The sea has no terrain and is put at -1 m."""
+    paths = [os.path.join(out, n + ".tif") for n in ("dsm", "dtm", "canopy")]
+    if all(map(os.path.exists, paths)):
+        return
+    half = 20037508.342789244
+    size = 2 * half / 2 ** 17  # of a tile
+    w, s, e, n = Transformer.from_crs(crs, 3857, always_xy=True).transform_bounds(*bounds)
+    cols, rows = range(int((w + half) // size), int((e + half) // size) + 1), range(int((half - n) // size), int((half - s) // size) + 1)
+
+    def fetch(tile):
+        r = requests.get("https://cyberjapandata.gsi.go.jp/xyz/dem1a_png/17/{}/{}.png".format(*tile), timeout=60)
+        if r.status_code == 404:  # open sea
+            return np.full((256, 256), np.nan, "float32")
+        r.raise_for_status()
+        with Image.open(io.BytesIO(r.content)) as im:
+            red, green, blue = np.moveaxis(np.asarray(im.convert("RGB")).astype(int), 2, 0)
+        v = red * 65536 + green * 256 + blue
+        return np.where(v == 2 ** 23, np.nan, np.where(v > 2 ** 23, v - 2 ** 24, v) * 0.01).astype("float32")
+    with ThreadPoolExecutor(4) as pool:
+        tiles = list(pool.map(fetch, [(c, r) for r in rows for c in cols]))
+    mosaic = np.block([tiles[i:i + len(cols)] for i in range(0, len(tiles), len(cols))])
+    shape_, tf = grid(bounds, cell)
+    terrain, canopy = np.full(shape_, np.nan, "float32"), np.zeros(shape_, "float32")
+    reproject(mosaic, terrain, src_transform=from_origin(cols[0] * size - half, half - rows[0] * size, size / 256, size / 256), src_crs=3857,
+              dst_transform=tf, dst_crs=crs, src_nodata=np.nan, dst_nodata=np.nan, resampling=Resampling.bilinear)
+    sea = np.isnan(terrain)
+    assert sea.mean() < 0.9, "no terrain here"
+    terrain[sea] = -1
+    x, y = Transformer.from_crs(crs, 4326, always_xy=True).transform((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
+    i, j = int((x + 180) / 360 * 512), int((1 - np.arcsinh(np.tan(np.radians(y))) / np.pi) / 2 * 512)
+    quad = "".join(str((i >> k & 1) + 2 * (j >> k & 1)) for k in range(8, -1, -1))  # shortcut: one tile of about 60 km, merge if a map crosses two
+    with rasterio.open(f"/vsicurl/https://dataforgood-fb-data.s3.amazonaws.com/forests/v1/alsgedi_global_v6_float/chm/{quad}.tif") as src:
+        reproject(rasterio.band(src, 1), canopy, dst_transform=tf, dst_crs=crs, resampling=Resampling.bilinear)
+    osm = read_osm(bounds, out, crs)
+    woods = rasterize([g for t, g in osm if (t.get("natural") == "wood" or t.get("landuse") == "forest") and g.area], out_shape=shape_, transform=tf) > 0
+    canopy[woods] = np.maximum(canopy, 6)[woods]  # the estimate misses trees in the shade of a slope
+    # the estimate is blurred: divide it into crowns about 7 m wide
+    rng = np.random.default_rng(3)
+    gx, gy = np.meshgrid(np.arange(bounds[0], bounds[2], 6.5), np.arange(bounds[1], bounds[3], 6.5))
+    tops = np.c_[gx.ravel(), gy.ravel()] + rng.uniform(-2.6, 2.6, (gx.size, 2))
+    r, c = np.indices(shape_)
+    px, py = bounds[0] + (c + 0.5) * cell, bounds[3] - (r + 0.5) * cell
+    far, which = cKDTree(tops).query(np.c_[px.ravel(), py.ravel()])
+    canopy *= ((1 - 0.5 * (far / 4.6) ** 2) * rng.uniform(0.8, 1.15, len(tops))[which]).reshape(shape_).clip(0.3)
+    canopy[sea] = 0
+    surface = terrain + canopy
+    for t, g in osm:
+        if "building" not in t or not g.area or g.geom_type != "Polygon":
+            continue
+        x0, y0, x1, y1 = g.bounds
+        at = (slice(max(0, int((bounds[3] - y1) / cell)), max(0, int((bounds[3] - y0) / cell) + 1)), slice(max(0, int((x0 - bounds[0]) / cell)), max(0, int((x1 - bounds[0]) / cell) + 1)))
+        inside, eave = contains_xy(g, px[at], py[at]), contains_xy(g.buffer(0.5), px[at], py[at])  # a rim, for clean edges
+        if not inside.any():
+            continue
+        shrine = is_shrine(t)
+        floor = max(np.median(terrain[at][inside]), 2.2)  # on stilts over the sea
+        storeys = float(t.get("building:levels", 1 if shrine or g.area < 40 else 2))
+        eaves = floor + (3 + g.area / 400 if shrine else 2.9 * storeys)
+        flat = storeys > 3 or t["building"] in ("hotel", "university", "school")
+        roof = eaves + (0 if flat else roof_height(g, px[at], py[at], 0.62 if shrine else 0.48))
+        surface[at] = np.where(inside, roof, np.where(eave, np.maximum(surface[at], eaves), surface[at]))
+    for path, z in zip(paths, (surface, terrain, canopy)):
+        write(path, z.astype("float32"), bounds, cell, nodata=-9999)
+
+
+def is_shrine(t):
+    return t.get("building") == "shrine" or (t.get("building") == "roof" and t.get("layer") == "2")
 
 
 def read_cog(url, path, bounds, cell, tile):
@@ -730,6 +818,8 @@ def main():
         if place.get("cranes"):
             dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
     else:
+        if "modelled" in source:
+            model_surface(out, bounds, cell, source["crs"])
         if "tokyo" in source:
             read_tokyo(source["tokyo"], out, bounds, cell)
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
@@ -737,6 +827,8 @@ def main():
            if t.get("building") != "no" and t.get("location") != "underground" and t.get("parking") != "underground"]
     for x, y, east, north in place.get("moved", []):
         osm = [(t, translate(g, east, north) if "building" in t and g.area and g.distance(Point(x, y)) < 0.5 else g) for t, g in osm]
+    models_3d = [Point(bounds[0] + x, bounds[1] + y).buffer(r) for r, key in ((9, "torii"), (3, "pagodas")) for x, y, *_ in place.get(key, [])]
+    osm = [(t, g) for t, g in osm if not ("building" in t and any(map(g.intersects, models_3d)))]
     coarse_shape, coarse_tf = grid(bounds, cell)
     fine_shape, fine_tf = grid(bounds, 1 / PX)
 
@@ -814,7 +906,7 @@ def main():
         buildings = [g.difference(unary_union([c for c in stone if c.intersects(g)])) for g in outlines if g.area > 8]
     else:
         mapped = covered(buildings + stone + ruined)
-        extra = [g for g in read_other_buildings(bounds, out, source["crs"]) if mapped(g) < 0.1 * g.area
+        extra = [] if "modelled" in source else [g for g in read_other_buildings(bounds, out, source["crs"]) if mapped(g) < 0.1 * g.area
                  and not sites[burn([g], coarse=True)].any()]
         streets = covered([g.buffer(ROADS[t["highway"]][1] / 2) for t, g in osm
                                if t.get("highway") in ROADS and not g.area and t.get("tunnel", "no") == "no"])
@@ -915,6 +1007,8 @@ def main():
             if part[ring].any() and part[ring].mean() > 0.5:
                 part |= near & ~itself & (height[rows, cols] > 1.5)
         green &= ~tidal | ((dtm > high_tide - 1) & (height > 4) if tidal.any() and "ept" not in source else False)  # trees over the shore
+    if "modelled" in source:
+        green = (read(os.path.join(out, "canopy.tif")) > 2) & ~burn([g.buffer(1) for g in buildings + stone + decks], coarse=True)
     boats, pontoons, cars = [], [], []
     basins = burn([Polygon(o) for _, o in place.get("basins", [])], coarse=True)
     solid = burn([g.buffer(1) for g in stone + buildings + decks], coarse=True)
@@ -1020,6 +1114,8 @@ def main():
     water = np.zeros(fine_shape, bool)
     if water_level is not None:
         water = z_tidal & (ground < water_level) & ~m_deck
+        if "modelled" in source:  # the shrine stands in the sea
+            water &= ~m_building
         z[water] = water_level
     lakes = burn(lakes) & ~z_tidal
     for level, outline in place.get("basins", []):
@@ -1254,6 +1350,15 @@ def main():
     paint(wells, "yard")
     paint(m_building, "building")
     paint(m_building & burn(stone_built), "stone")
+    if "shrine" in COLOURS:  # roofs of cypress bark, and vermilion verandas on stilts around them
+        shrines = [g for t, g in osm if is_shrine(t) and g.area]
+        paint(m_building & burn(shrines), "shrine")
+        stage = burn([g for t, g in osm if t.get("man_made") == "pier" and t.get("area") == "yes"])
+        veranda = burn([g.buffer(1.3, join_style="mitre") for g in shrines]) & water & ~m_building
+        paint(veranda, "veranda")
+        paint(stage & ~m_building, "stage")
+        z[(veranda | stage) & ~m_building] = 2.2
+        water &= ~(veranda | stage)
     paint(m_stone, "stone")
     if "keep" in COLOURS:
         paint(m_stone & burn([g.buffer(1) for t, g in osm if t.get("building") == "castle"]), "keep")
@@ -1319,7 +1424,8 @@ def main():
             if len(rowboats) < count and area.contains(Point(x, y)) and off_shore[i, j] > 7 and all(np.hypot(x - b[0], y - b[1]) > 12 for b in rowboats):
                 rowboats.append((x, y, z[i, j], rng.uniform(0, 2 * np.pi)))
         assert len(rowboats) == count, "no room for the rowing boats"
-    np.savez(os.path.join(out, "objects.npz"), rowboats=np.reshape(rowboats, (-1, 4)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
+    np.savez(os.path.join(out, "objects.npz"), torii=np.reshape(place.get("torii", []), (-1, 5)), pagodas=np.reshape(place.get("pagodas", []), (-1, 5)),
+             rowboats=np.reshape(rowboats, (-1, 4)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
              cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), keep=np.reshape(place.get("keep", []), (-1, 4)),
              herons=np.reshape(place.get("herons", []), (-1, 5)), clouds=np.reshape(place.get("clouds", []), (-1, 5)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
     print(f"{name}: {fine_shape[1]}x{fine_shape[0]} px, height {z.min():.1f} to {z.max():.1f} m, "

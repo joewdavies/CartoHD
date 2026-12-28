@@ -280,6 +280,9 @@ def add_objects(folder, ground, corner, metre, exaggeration):
         kinds = [japan.rowboat_mesh(colour) for colour in ("#fbf7ee", "#e2553f", "#f2c14b", "#3f7fb5")]
         for k, (x, y, z, angle) in enumerate(data["rowboats"]):
             add(kinds[k % 4], np.array((x, y, z)), np.full(3, 1.7), angle, np.ones(3))  # larger than life, to be seen
+    for kind, model in (("torii", japan.torii_mesh), ("pagodas", japan.pagoda_mesh)):
+        for x, y, z, angle, size in data[kind]:
+            add(model(), np.array((x, y, z)), np.full(3, size), angle, np.ones(3))
     for x, y, z, angle in data["keep"]:
         add(japan.keep_mesh(), np.array((x, y, z)), np.ones(3), angle, np.ones(3))
     if len(data["herons"]):

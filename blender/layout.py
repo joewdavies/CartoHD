@@ -90,8 +90,8 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', blossom' if 'blossom' in place else ''}{', autumn colours' if 'autumn' in place else ''}{', stone pattern' if 'ramparts' in place else ''}{', petals, boats' if 'rowboats' in place else ''}{', clouds, birds' if 'herons' in place else ''}{', castle details' if 'keep' in place else ''}."
-draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source else note,
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', blossom' if 'blossom' in place else ''}{', autumn colours' if 'autumn' in place else ''}{', stone pattern' if 'ramparts' in place else ''}{(', petals' if 'petals' in place else '') + (', boats' if 'rowboats' in place else '')}{(', clouds' if 'clouds' in place or 'cloud_sea' in place else '') + (', birds' if 'herons' in place else '')}{', castle details' if 'keep' in place else ''}{', tree positions, roofs, gate, pagoda' if 'torii' in place else ''}."
+draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source and "modelled" not in source else note,
           font=handwriting(1.12), fill=SOFT, anchor="rs")
 
 # place names: on top of an area, or beside a point with a short line to it, always at the same angle

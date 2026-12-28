@@ -155,6 +155,48 @@ def keep_mesh():
     return b.mesh("keep", MATERIALS)
 
 
+def column(b, x, y, bottom, top, low, high, kind):
+    """A round pillar that gets narrower."""
+    a = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    b.grid([[(x + r * np.cos(v), y + r * np.sin(v), z) for v in a] for r, z in ((low, bottom), ((low + high) / 2 * 0.95, (bottom + top) / 2), (high, top))], kind, closed=True)
+
+
+def torii_mesh():
+    """The great gate of Itsukushima in the sea, 24 m long, with its ridge along x."""
+    b = Builder()
+    for s in (-1, 1):
+        column(b, s * 5.45, 0, -2, 13.6, 1.75, 1.2, "red")
+        for t in (-1, 1):  # four smaller pillars hold it up
+            column(b, s * 5.45, t * 4.6, -2, 8.2, 0.75, 0.6, "red")
+            b.beam((s * 5.45, t * 4.6, 8.2), (s * 5.45, t * 4.6, 8.7), 1.9, "bark")
+        for z in (3.2, 6.6):
+            b.beam((s * 5.45, -5.6, z), (s * 5.45, 5.6, z), 0.7, "red")
+    b.beam((-8.6, 0, 11.2), (8.6, 0, 11.2), 1.3, "red")
+    b.beam((0, 0, 11.6), (0, 0, 14), 1.2, "gold")
+    x = np.linspace(-1, 1, 25)
+    for kind, long, wide, low, high in (("red", 11.6, 2.1, 13.2, 14.6), ("white", 11.7, 1.6, 14.6, 14.9), ("bark", 12.1, 1.15, 14.9, 16.1)):
+        lift = 1.3 * np.abs(x) ** 2.5
+        ring = [(-wide, low), (-wide, low + 0.35 * (high - low)), (0, high), (wide, low + 0.35 * (high - low)), (wide, low)]
+        b.grid([[(u * long, y, z + v) for y, z in ring] for u, v in zip(x, lift)], kind, closed=True)
+        for k in (0, -1):
+            b.polygon([(x[k] * long, y, z + lift[k]) for y, z in ring], kind)
+    return b.mesh("torii", {"red": "#e8482c", "bark": "#8d6246", "white": "#f6ead8", "gold": "#e2b04a"})
+
+
+def pagoda_mesh():
+    """A pagoda of five storeys, 28 m high."""
+    b = Builder()
+    for k in range(5):
+        edge, outer, wall = 4 + 3.7 * k, 7.2 - 0.95 * k, 3 - 0.22 * k
+        b.grid([outline((wall, wall), edge - 3.6), outline((wall, wall), edge + 0.2)], "plaster", closed=True)
+        inner = 0.25 if k == 4 else wall
+        skirt(b, (inner, inner), edge + (3.2 if k == 4 else 1.7), (outer, outer), edge)
+    column(b, 0, 0, 21.5, 29, 0.35, 0.12, "gold")
+    for z in np.linspace(23.5, 27, 7):
+        column(b, 0, 0, z, z + 0.2, 0.75, 0.75, "gold")
+    return b.mesh("pagoda", {"tile": "#8d6246", "joint": "#a87a58", "plaster": "#e8482c", "gold": "#e2b04a"})
+
+
 def rowboat_mesh(colour):
     """An open rowing boat of 4 m with two people and oars, bow towards +x."""
     b = Builder()
