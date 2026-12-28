@@ -1,0 +1,265 @@
+"""A castle keep, herons, rowing boats and clouds for the maps of Japan, for objects3d.py.
+The keep of Himeji: position, size and roof heights are measured in the LiDAR, the details are simplified by hand."""
+import math
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Matrix
+
+# every roof from below: half length, half width and height of its edge above the foot of the stone base, in metres
+ROOFS = ((18.3, 14.2, 18.6), (16.5, 12.4, 23.0), (14.0, 10.8, 28.2), (11.4, 9.2, 34.2), (8.6, 7.2, 40.8))
+RIDGE = 46.2
+MATERIALS = {"tile": "#8fa0b0", "joint": "#dfe5e8", "plaster": "#fffdf7", "stone": "#c9bda4", "dark": "#4a4f57", "gold": "#f2b632"}
+
+
+class Builder:
+    def __init__(self):
+        self.vertices, self.faces, self.kinds = [], [], []
+
+    def grid(self, rows, kind, closed=False):
+        """rows: lists of points of equal length. kind: one material, or a function of the column."""
+        start, n = len(self.vertices), len(rows[0])
+        for row in rows:
+            self.vertices.extend(tuple(map(float, p)) for p in row)
+        for r in range(len(rows) - 1):
+            for c in range(n if closed else n - 1):
+                d = (c + 1) % n
+                self.faces.append([start + r * n + c, start + r * n + d, start + (r + 1) * n + d, start + (r + 1) * n + c])
+                self.kinds.append(kind(c) if callable(kind) else kind)
+
+    def polygon(self, points, kind):
+        start = len(self.vertices)
+        self.vertices.extend(tuple(map(float, p)) for p in points)
+        self.faces.append(list(range(start, start + len(points))))
+        self.kinds.append(kind)
+
+    def beam(self, a, b, size, kind):
+        """A square bar from a to b."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        way = (b - a) / np.linalg.norm(b - a)
+        side = np.cross(way, (0, 0, 1) if abs(way[2]) < 0.9 else (1, 0, 0))
+        side *= size / 2 / np.linalg.norm(side)
+        up = np.cross(side, way)
+        ring = [side + up, side - up, -side - up, up - side]
+        self.grid([[a + r for r in ring], [b + r for r in ring]], kind, closed=True)
+        self.polygon([a + r for r in ring], kind)
+        self.polygon([b + r for r in ring], kind)
+
+    def mesh(self, name, materials):
+        from objects3d import new_material
+        names = list(materials)
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(self.vertices, [], self.faces)
+        for key, colour in materials.items():
+            mesh.materials.append(new_material(f"{name} {key}", colour, 0.6, 0.3 if key == "gold" else 0.1))
+        mesh.polygons.foreach_set("material_index", [names.index(k) for k in self.kinds])
+        mesh.update()
+        return mesh
+
+
+def outline(half, z):
+    x, y = half
+    return [(-x, -y, z), (x, -y, z), (x, y, z), (-x, y, z)]
+
+
+def sides(half):
+    """The four sides of a rectangle: middle, direction along it, direction outwards, half length."""
+    x, y = half
+    return [((0, -y), (1, 0), (0, -1), x), ((x, 0), (0, 1), (1, 0), y), ((0, y), (-1, 0), (0, 1), x), ((-x, 0), (0, -1), (-1, 0), y)]
+
+
+def skirt(b, inner, top, outer, edge):
+    """A hipped roof around a wall: hollow slope, corners that turn up, and rows of tiles with white plaster between them."""
+    for (m0, along, out, h0), (m1, _, _, h1) in zip(sides(inner), sides(outer)):
+        columns = 4 * round(h1 / 0.42) + 1
+        share = np.linspace(-1, 1, columns)
+        rows = []
+        for t in np.linspace(0, 1, 9):
+            half, middle = h0 + (h1 - h0) * t, np.array(m0) + (np.array(m1) - m0) * t
+            z = edge + (top - edge) * (1 - t) ** 1.5 + 1.0 * t ** 2 * np.abs(share) ** 5
+            z = z + 0.12 * (np.arange(columns) % 4 == 0)
+            rows.append([(*(middle + np.array(along) * s * half), h) for s, h in zip(share, z)])
+        b.grid(rows, lambda c: "joint" if c % 4 == 0 else "tile")
+        lip = np.array(rows[-1])
+        b.grid([lip + (*(-0.3 * np.array(out)), 0.3), lip + (*(0.15 * np.array(out)), 0.2), lip + (*(0.15 * np.array(out)), -0.45)], "plaster")
+        b.grid([lip + (*(0.1 * np.array(out)), -0.45), [(p[0] * inner[0] / outer[0], p[1] * inner[1] / outer[1], edge - 0.3) for p in lip]], "plaster")
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):  # hip ridges
+        line = [(sx * (inner[0] + (outer[0] - inner[0]) * t), sy * (inner[1] + (outer[1] - inner[1]) * t),
+                 edge + (top - edge) * (1 - t) ** 1.5 + t ** 2 + 0.25) for t in np.linspace(0, 1, 7)]
+        for p, q in zip(line, line[1:]):
+            b.beam(p, q, 0.55, "joint")
+
+
+def gable(b, tier, side, shift, half, rise, reach=0.86):
+    """A triangular gable on a roof: tiles left and right of a ridge that points outwards, white plaster in front."""
+    outer, edge = ROOFS[tier][:2], ROOFS[tier][2]
+    middle, along, out, _ = sides(outer)[side]
+    middle, along, out = (np.array((*v, 0.0)) for v in (middle, along, out))
+    front = middle + along * shift + out * (reach - 1) * 3.6 + (0, 0, edge + 0.4)
+    back = front - out * 5.5
+    n = 9
+    for s in (-1, 1):
+        t = np.linspace(0, 1, n)
+        fall = [along * s * half * v + np.array((0, 0, rise * (1 - v) ** 1.35)) for v in t]
+        lines = [[p + front * (1 - w) + back * w for p in fall] for w in np.linspace(0, 1, 23)]
+        for k, (p, q) in enumerate(zip(lines, lines[1:])):
+            b.grid([p, q], "joint" if k % 4 == 0 else "tile")
+        for p, q in zip(lines[0], lines[0][1:]):
+            b.beam(p, q, 0.3, "plaster")
+    b.polygon([front - out * 0.35 - along * half, front - out * 0.35 + along * half, front - out * 0.35 + (0, 0, rise)], "plaster")
+    b.beam(front + (0, 0, rise + 0.2), back + (0, 0, rise + 0.2), 0.6, "joint")
+
+
+def keep_mesh():
+    b = Builder()
+    first = ROOFS[0]
+    # the stone base widens towards its foot in a curve
+    b.grid([outline((first[0] - 1.8 + 3.4 * (1 - t) ** 2, first[1] - 1.8 + 3.4 * (1 - t) ** 2), 14.5 * t) for t in np.linspace(0, 1, 8)], "stone", closed=True)
+    b.polygon(outline((first[0] - 1.8, first[1] - 1.8), 14.5), "stone")
+    foot = 14.5
+    for k, (x, y, edge) in enumerate(ROOFS):
+        wall = (x - 2.0, y - 2.0)
+        b.grid([outline(wall, foot), outline(wall, edge + 0.3)], "plaster", closed=True)
+        if k + 1 < len(ROOFS):
+            inner = (ROOFS[k + 1][0] - 2.0, ROOFS[k + 1][1] - 2.0)
+            skirt(b, inner, edge + 2.5, (x, y), edge)
+            foot = edge + 2.3
+    # the top roof: a hipped skirt with a gabled roof on it
+    x, y, edge = ROOFS[-1]
+    long, deep, waist = x - 2.3, y - 3.0, edge + 1.7
+    skirt(b, (long, deep), waist, (x, y), edge)
+    for s in (-1, 1):
+        rows = []
+        n = 4 * round(long / 0.42) + 1
+        for t in np.linspace(0, 1, 9):
+            z = waist + (RIDGE - waist) * (1 - t) ** 1.25
+            rows.append([(u, s * deep * t, z + 0.12 * (i % 4 == 0)) for i, u in enumerate(np.linspace(-long - 0.5, long + 0.5, n))])
+        b.grid(rows, lambda c: "joint" if c % 4 == 0 else "tile")
+        b.polygon([(s * long, -deep, waist), (s * long, deep, waist), (s * long, 0, RIDGE - 0.1)], "plaster")
+        for w in (-1, 1):
+            b.beam((s * (long + 0.5), 0, RIDGE), (s * (long + 0.5), w * deep, waist + 0.1), 0.45, "plaster")
+        # golden fish with raised tails at the ends of the ridge
+        for a, c, size in (((long - 0.2, 0.7), (long - 1.0, 1.1), 0.75), ((long - 0.2, 0.7), (long + 0.35, 2.1), 0.5), ((long + 0.35, 2.1), (long - 0.1, 2.8), 0.7)):
+            b.beam((s * a[0], 0, RIDGE + a[1]), (s * c[0], 0, RIDGE + c[1]), size * 1.25, "gold")
+    b.beam((-long - 0.6, 0, RIDGE + 0.35), (long + 0.6, 0, RIDGE + 0.35), 0.8, "joint")
+    # sides: 0 and 2 are the long ones
+    for side in (1, 3):
+        gable(b, 1, side, 0, 6.6, 4.9)
+        gable(b, 3, side, 0, 3.0, 2.4)
+    for side in (0, 2):
+        for shift in (-6.4, 6.4):
+            gable(b, 2, side, shift, 3.5, 2.9)
+        gable(b, 1, side, 0, 4.6, 3.6)
+        gable(b, 3, side, 0, 3.2, 2.3)
+    return b.mesh("keep", MATERIALS)
+
+
+def rowboat_mesh(colour):
+    """An open rowing boat of 4 m with two people and oars, bow towards +x."""
+    b = Builder()
+    t = np.linspace(-1, 1, 15)
+    half = 0.68 * (1 - np.clip(t, 0, 1) ** 2.2) ** 0.7 * (1 - 0.25 * np.clip(-t, 0, 1) ** 3)
+
+    def rim(share, z):
+        return [(2 * u * (0.93 if share < 1 else 1), s * w * share, z) for s, us, ws in ((1, t, half), (-1, t[::-1], half[::-1])) for u, w in zip(us, ws)]
+    b.grid([rim(0.8, -0.1), rim(1, 0.5), rim(0.82, 0.5)], "hull", closed=True)
+    b.grid([rim(0.82, 0.5), rim(0.8, 0.12)], "wood", closed=True)
+    b.polygon(rim(0.8, 0.12), "wood")
+    for x in (-1.2, -0.1, 0.9):
+        b.beam((x, -0.5, 0.4), (x, 0.5, 0.4), 0.26, "bench")
+    for x, shirt in ((-1.2, "red"), (-0.1, "blue")):
+        b.beam((x, 0, 0.4), (x, 0, 1.0), 0.46, shirt)
+        b.beam((x, 0, 1.0), (x, 0, 1.3), 0.3, "hair")
+    for s in (-1, 1):
+        b.beam((-0.2, s * 0.35, 0.65), (0.5, s * 2.1, 0.15), 0.07, "bench")
+        b.beam((0.45, s * 1.95, 0.18), (0.7, s * 2.55, 0.05), 0.2, "bench")
+    return b.mesh("rowboat", {"hull": colour, "wood": "#c99a63", "bench": "#f0d9ae", "red": "#d9483b", "blue": "#35608f", "hair": "#3a2c26"})
+
+
+def heron_mesh(beat):
+    """A white heron in flight, 1 wide, flying towards +x. beat: how far its wings are raised."""
+    b = Builder()
+    for s in (-1, 1):
+        # across the wing: distance from the body, front edge, back edge, height
+        wing = [(0.03, 0.13, -0.13, 0), (0.14, 0.18, -0.13, 0.5), (0.26, 0.19, -0.11, 0.8), (0.38, 0.11, -0.12, 0.9), (0.46, 0.01, -0.13, 0.95), (0.5, -0.09, -0.13, 1)]
+        b.grid([[(front + (back - front) * t, s * y, h * beat * 0.2 + 0.02 * math.sin(math.pi * t)) for t in np.linspace(0, 1, 5)] for y, front, back, h in wing],
+               lambda c: "shade" if c == 3 else "white")
+    t = np.linspace(0, 2 * math.pi, 10, endpoint=False)
+    for spine, kind in (([(0.27, 0.015), (0.2, 0.04), (0.08, 0.055), (-0.08, 0.05), (-0.22, 0.03), (-0.27, 0.008)], "white"), ([(0.4, 0.003), (0.26, 0.014)], "bill")):
+        b.grid([[(x, r * math.cos(a), r * math.sin(a)) for a in t] for x, r in spine], kind, closed=True)
+    for s in (-1, 1):
+        b.beam((-0.24, s * 0.012, 0), (-0.42, s * 0.016, 0), 0.013, "leg")
+    return b.mesh("heron", {"white": "#ffffff", "shade": "#dfe8ee", "bill": "#f0b030", "leg": "#3b3f45"})
+
+
+def cloud_mesh(seed, material):
+    """A puffy cloud about 1 long: many balls melted into one, with smaller bumps on top."""
+    rng = np.random.default_rng(seed)
+    bm = bmesh.new()
+    n = 13
+    middles = np.c_[np.linspace(-0.42, 0.42, n), rng.uniform(-0.1, 0.1, n), rng.uniform(-0.02, 0.03, n)]
+    radius = 0.17 * np.cos(np.linspace(-1.2, 1.2, n)) * rng.uniform(0.75, 1.25, n)
+    for m, r in zip(middles, radius):
+        bmesh.ops.create_icosphere(bm, subdivisions=3, radius=r, matrix=Matrix.Translation(m))
+        for _ in range(22):
+            way = rng.normal(size=3)
+            way[2] = abs(way[2]) * 0.8
+            way /= np.linalg.norm(way)
+            bmesh.ops.create_icosphere(bm, subdivisions=3, radius=r * rng.uniform(0.15, 0.5), matrix=Matrix.Translation(m + way * r * 0.92))
+    mesh = bpy.data.meshes.new("cloud")
+    bm.to_mesh(mesh)
+    bm.free()
+    thing = bpy.data.objects.new("cloud", mesh)
+    bpy.context.scene.collection.objects.link(thing)
+    remesh = thing.modifiers.new("Melt", "REMESH")
+    remesh.mode, remesh.voxel_size, remesh.use_smooth_shade = "VOXEL", 0.009, True
+    smooth = thing.modifiers.new("Smooth", "SMOOTH")
+    smooth.factor, smooth.iterations = 0.5, 9
+    melted = bpy.data.meshes.new_from_object(thing.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    bpy.data.objects.remove(thing)
+    melted.materials.clear()
+    melted.materials.append(material)
+    return melted
+
+
+def cloud_material(length, noise_scale=1):
+    """Mist that is thick in the middle and frays at the rim. length: of the cloud in Blender units."""
+    material = bpy.data.materials.new("cloud")
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.remove(tree.nodes["Principled BSDF"])
+    mist = tree.nodes.new("ShaderNodeVolumePrincipled")
+    mist.inputs["Color"].default_value = (0.97, 0.98, 1, 1)
+    mist.inputs["Anisotropy"].default_value = 0.1
+    mist.inputs["Emission Color"].default_value = (0.8, 0.9, 1, 1)
+    mist.inputs["Emission Strength"].default_value = 1.5 / length
+    where, noise, ramp = (tree.nodes.new(f"ShaderNode{n}") for n in ("TexCoord", "TexNoise", "MapRange"))
+    noise.inputs["Scale"].default_value = 9 * noise_scale
+    noise.inputs["Detail"].default_value = 5
+    for name, value in (("From Min", 0.38), ("From Max", 0.62), ("To Min", 0), ("To Max", 55 / length)):
+        ramp.inputs[name].default_value = value
+    tree.links.new(where.outputs["Object"], noise.inputs["Vector"])
+    tree.links.new(noise.outputs["Fac"], ramp.inputs["Value"])
+    tree.links.new(ramp.outputs["Result"], mist.inputs["Density"])
+    tree.links.new(mist.outputs["Volume"], tree.nodes["Material Output"].inputs["Volume"])
+    bpy.context.scene.cycles.volume_bounces = 12
+    return material
+
+
+def cloud_sea_mesh(top, material):
+    """A closed body of cloud. top: heights of its surface, one per metre, from the north-west corner."""
+    rows, cols = top.shape
+    y, x = np.mgrid[:rows, :cols]
+    x, y = x.ravel(), rows - y.ravel()
+    x, y = np.where(x == cols - 1, cols + 1, x), np.where(y == 1, 0, y)  # up to the frame
+    n = rows * cols
+    ids = np.arange(n).reshape(rows, cols)
+    cells = np.stack([ids[1:, :-1], ids[1:, 1:], ids[:-1, 1:], ids[:-1, :-1]], -1).reshape(-1, 4)
+    rim = np.concatenate([ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]])
+    after = np.roll(rim, -1)
+    faces = np.concatenate([cells, cells[:, ::-1] + n, np.stack([rim, after, after + n, rim + n], -1)])
+    mesh = bpy.data.meshes.new("cloud sea")
+    mesh.from_pydata(np.concatenate([np.c_[x, y, top.ravel()], np.c_[x, y, np.full(n, top.min() - 150)]]).tolist(), [], faces.tolist())
+    mesh.materials.append(material)
+    return mesh

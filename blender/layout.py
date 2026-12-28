@@ -66,13 +66,20 @@ draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline="#b5a99
 # title
 base = margin + h + 7.2 * u
 draw.text((margin, base), place["title"], font=handwriting(8.6, 700), fill=INK, anchor="ls")
+if "seal" in place:  # a red stamp like on a Japanese print, read from the top right
+    side, x = 6.2 * u, margin + draw.textlength(place["title"], font=handwriting(8.6, 700)) + 2.2 * u
+    y = base - 6 * u
+    draw.rounded_rectangle((x, y, x + side, y + side), radius=0.7 * u, fill="#c8372d")
+    kanji = ImageFont.truetype("YuGothB.ttc", round(side * 0.42))  # comes with Windows
+    for k, sign in enumerate(place["seal"]):
+        draw.text((x + side * (0.72 if k < 2 else 0.28), y + side * (0.28 if k % 2 == 0 else 0.72)), sign, font=kanji, fill=PAPER, anchor="mm")
 lon, lat = Transformer.from_crs(source["crs"], 4326, always_xy=True).transform((xmin + xmax) / 2, (ymin + ymax) / 2)
 draw.text((margin + 0.2 * u, base + 4 * u), f"{place['subtitle']}   ·   {lat:.3f}° N  {abs(lon):.3f}° {'W' if lon < 0 else 'E'}",
           font=handwriting(2.3), fill=SOFT, anchor="ls")
 
-# hand-drawn scale bar: two ticks joined by a line, exactly 200 or 500 m between the ticks
+# hand-drawn scale bar: two ticks joined by a line, exactly 100, 200 or 500 m between the ticks
 right, line = margin + w - 0.4 * u, margin + h + 5.2 * u
-bar = 200 if xmax - xmin < 2000 else 500
+bar = 100 if xmax - xmin < 500 else 200 if xmax - xmin < 2000 else 500
 left = right - bar * px_per_m
 pen_stroke((left, line - 1.1 * u), (left, line + 1.0 * u), seed=1)
 pen_stroke((right, line - 1.0 * u), (right, line + 1.1 * u), seed=2)
@@ -83,7 +90,7 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', clouds, birds, castle details' if 'keep' in place else ''}."
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', blossom' if 'blossom' in place else ''}{', autumn colours' if 'autumn' in place else ''}{', stone pattern' if 'ramparts' in place else ''}{', petals, boats' if 'rowboats' in place else ''}{', clouds, birds' if 'herons' in place else ''}{', castle details' if 'keep' in place else ''}."
 draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source else note,
           font=handwriting(1.12), fill=SOFT, anchor="rs")
 

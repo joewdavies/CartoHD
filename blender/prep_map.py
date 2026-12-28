@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 import geopandas
 import numpy as np
@@ -25,6 +26,7 @@ from scipy.ndimage import (binary_closing, binary_dilation, binary_fill_holes, b
                            maximum_filter, median_filter, minimum_filter, uniform_filter, zoom)
 from scipy.cluster.vq import kmeans2
 from scipy.signal import fftconvolve
+from scipy.spatial import cKDTree
 from shapely import STRtree, contains_xy
 from scipy.interpolate import LinearNDInterpolator
 from shapely.geometry import LineString, MultiPoint, Polygon, box, shape, Point
@@ -140,6 +142,70 @@ def read_xyz(url, folder, bounds, cell):
         sys.exit("the LiDAR does not fully cover these bounds, choose another area")
     z = np.where(z == -9999, fillnodata(z, z != -9999, max_search_distance=200), z)  # no echo from the moats
     return z
+
+
+def tokyo_sheet(x, y):
+    """Number of the Japanese map sheet of 400 x 300 m around a point."""
+    down, right = 300000 - y, x + 160000
+    row, col = int(down // 300), int(right // 400)
+    return chr(65 + row // 100) + chr(65 + col // 100), f"{row // 10 % 10}{col // 10 % 10}", f"{row % 10}{col % 10}"
+
+
+def read_tokyo(url, out, bounds, cell):
+    """Writes the terrain from its grids and the surface from the raw points: the highest echo in each cell."""
+    paths = [os.path.join(out, n) for n in ("dsm.tif", "dtm.tif")]
+    if all(map(os.path.exists, paths)):
+        return
+    folder = os.path.join(out, "input")
+    os.makedirs(folder, exist_ok=True)
+    x0, y0, x1, y1 = bounds
+    sheets = sorted({tokyo_sheet(x, y) for x in [*range(x0, x1, 100), x1 - 1] for y in [*range(y0, y1, 100), y1 - 1]})
+
+    def fetch(job):
+        kind, (letters, big, small) = job
+        name = f"09{letters}{big}{small}"
+        path = os.path.join(folder, f"{kind.split('/')[-1]}_{name}.zip")
+        if not os.path.exists(path):
+            print("downloading", kind, name, flush=True)
+            with requests.get(f"{url}/{kind}/09/{letters}/{big}/{name}.zip", stream=True, timeout=60) as r, open(path + ".part", "wb") as f:
+                r.raise_for_status()  # the sheets of the inner palace are not published
+                shutil.copyfileobj(r.raw, f)
+            os.replace(path + ".part", path)
+        return kind, path
+    with ThreadPoolExecutor(4) as pool:
+        files = list(pool.map(fetch, [(kind, s) for kind in ("Grid/TIFF", "Original/LAS") for s in sheets]))
+    rows, cols = grid(bounds, cell)[0]
+    terrain, clouds = np.full((rows, cols), -9999, "float32"), []
+    for kind, path in files:
+        with zipfile.ZipFile(path) as z:
+            inside = next(n for n in z.namelist() if n.lower().endswith((".tif", ".las")))
+            if kind == "Grid/TIFF":
+                with rasterio.MemoryFile(z.read(inside)) as memory, memory.open() as sheet:
+                    h, step = sheet.read(1), round(cell / sheet.res[0])
+                    h = h[step // 2::step, step // 2::step]
+                    r, c = round((y1 - sheet.bounds.top) / cell), round((sheet.bounds.left - x0) / cell)
+                    i, j = max(0, -r), max(0, -c)
+                    part = h[i:rows - r, j:cols - c]
+                    terrain[r + i:r + i + part.shape[0], c + j:c + j + part.shape[1]] = np.where(part == sheet.nodata, -9999, part)
+            else:
+                clouds.append(path[:-4] + ".las")
+                if not os.path.exists(clouds[-1]):
+                    with z.open(inside) as a, open(clouds[-1] + ".part", "wb") as b:
+                        shutil.copyfileobj(a, b)
+                    os.replace(clouds[-1] + ".part", clouds[-1])
+    pipeline = [{"type": "readers.las", "filename": f.replace("\\", "/"), "nosrs": True} for f in clouds] + [
+        {"type": "filters.merge"}, {"type": "filters.crop", "bounds": f"([{x0},{x1}],[{y0},{y1}])"},
+        {"type": "writers.gdal", "filename": paths[0].replace("\\", "/") + ".part", "where": "Classification != 7", "output_type": "max", "resolution": cell,
+         "origin_x": x0, "origin_y": y0, "width": cols, "height": rows, "nodata": -9999, "data_type": "float32"}]
+    with open(os.path.join(out, "pipeline.json"), "w") as f:
+        json.dump(pipeline, f, indent=1)
+    subprocess.run(["pdal", "pipeline", os.path.join(out, "pipeline.json")], check=True)
+    surface = read(paths[0] + ".part")
+    for path, z in zip(paths, (surface, terrain)):
+        print(os.path.basename(path), f"empty: {(z == -9999).mean():.1%}")
+        z = np.where(z == -9999, fillnodata(z, z != -9999, max_search_distance=200), z)
+        write(path, z, bounds, cell, nodata=-9999)
+    os.remove(paths[0] + ".part")
 
 
 def read_cog(url, path, bounds, cell, tile):
@@ -583,6 +649,22 @@ def plant(tree, summits, canopy, ground, rng):
     return np.c_[at[:, 1] / PX, (rows_ - at[:, 0]) / PX, ground[at[:, 0], at[:, 1]], heights, radius, number]
 
 
+def masonry(mask, rng, size=1.3):
+    """Fitted stones: for each pixel of the mask how light its stone is, how far it sticks out (m), and whether it is a joint."""
+    rows, cols = mask.shape
+    step = size * PX
+    seeds = np.stack(np.meshgrid(np.arange(0, rows, step), np.arange(0, cols, step), indexing="ij"), -1).reshape(-1, 2)
+    seeds = seeds + rng.uniform(0, step, seeds.shape)
+    away, stone = cKDTree(seeds).query(np.argwhere(mask), k=2)
+    return rng.uniform(0.86, 1.08, len(seeds))[stone[:, 0]], rng.uniform(0, 0.3, len(seeds))[stone[:, 0]], away[:, 1] - away[:, 0] < 0.16 * PX
+
+
+def block_at(middle, along, length, width):
+    """A rectangle around middle, its length in the direction along."""
+    a, s = np.asarray(along) * length / 2, np.array((-along[1], along[0])) * width / 2
+    return Polygon([np.asarray(middle) + v for v in (a + s, a - s, -a - s, s - a)])
+
+
 def read_models(url, folder, bounds):
     """Roof and wall triangles of swissBUILDINGS3D in metres from the bottom left, and the outline of the roofs."""
     from osgeo import ogr
@@ -648,6 +730,8 @@ def main():
         if place.get("cranes"):
             dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
     else:
+        if "tokyo" in source:
+            read_tokyo(source["tokyo"], out, bounds, cell)
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
     osm = [(t, g) for t, g in read_osm(bounds, out, source["crs"])
            if t.get("building") != "no" and t.get("location") != "underground" and t.get("parking") != "underground"]
@@ -683,7 +767,7 @@ def main():
 
     def is_stone(t):
         return (t.get("building") == "castle" or t.get("wall") == "castle_wall" or t.get("barrier") == "wall" or t.get("barrier") == "city_wall"
-                or t.get("historic") == "city_gate" or is_fort(t) or t.get("tower:type") == "defensive")
+                or (t.get("historic") == "city_gate" and not place.get("tiled_gates")) or is_fort(t) or t.get("tower:type") == "defensive")
 
     # widened a little: many walls are barely 1 LiDAR pixel thick
     stone = [g.buffer(0.4) for t, g in osm if is_stone(t) and g.area]
@@ -773,6 +857,8 @@ def main():
     monuments = [g for g in buildings if any(map(g.contains, marked))]
     stone_built = ruins + monuments + [g for g in buildings if g.intersects(old_bridges) and g not in shops]  # red roofs would be wrong
     # wide old fortifications that are mostly grass: not built up
+    if place.get("ramparts"):  # some mapped huts are gone or newer than the LiDAR
+        buildings = [g for g in buildings if ((dsm - dtm)[burn([g], coarse=True)] > 1.5).mean() > 0.7]
     stone = [g for g in stone if g.buffer(-4).is_empty or ((dsm - dtm)[burn([g], coarse=True)] > 2.5).mean() > 0.4]
     land = sorted(((land_colour(t), g) for t, g in osm if g.area and "building" not in t and land_colour(t)),
                   key=lambda c: (c[0] in ("pitch", "court"), -c[1].area))
@@ -812,6 +898,7 @@ def main():
         free = (height > 1.5) & ~burn([g.buffer(3.5) for g in stone] + [g.buffer(1.5) for g in buildings + decks] + ruined, coarse=True)
         green = free & rough
         green |= free & binary_fill_holes(green)  # smooth treetops
+        green |= free & (height > 5) & burn([g for t, g in osm if t.get("leisure") in ("park", "garden") and g.area], coarse=True)
         # no clearing around small buildings under trees
         for g in buildings:
             if g.area >= 150:
@@ -891,6 +978,8 @@ def main():
     m_stone = burn(stone) | ((upsample(walls, f) > 0.5) & ~vegetation & ~m_building & ~m_deck)
 
     # height: LiDAR surface, with walls cut vertically at the footprints
+    if cell <= 0.5:  # single cells where the laser slipped through a roof or a bush
+        dsm = fill_pits(dsm, np.ones(dsm.shape, bool), 3)
     dsm = fill_pits(dsm, burn([g.buffer(cell) for g in stone + buildings], coarse=True), 2 * n + 1)
     z = upsample(dsm, f)
     ground = upsample(dtm, f)
@@ -970,6 +1059,19 @@ def main():
         z[cleared] = ground[cleared]
 
     rng = np.random.default_rng(1)
+    if place.get("ramparts"):  # the walls of a ruined castle, from the terrain model: trees hide them in the surface
+        site = burn([g.buffer(6) for t, g in osm if t.get("castle_type") and g.area])
+        gy, gx = np.gradient(gaussian_filter(ground, 0.15 * PX), 1 / PX)
+        lab, _ = label(site & (np.hypot(gx, gy) > 1.15) & (ground > place["ramparts"]))
+        big = np.bincount(lab.ravel()) > 25 * PX ** 2
+        big[0] = False
+        from_wall = distance_transform_edt(~big[lab]) / PX
+        ramparts = (from_wall < 0.9) & ~m_building
+        vegetation &= from_wall > 2.5
+        clear = site & ~vegetation & ~m_building  # tufts and signs
+        z[clear] = ground[clear]
+        stone_light, stone_out, joints = masonry(ramparts, rng)
+        z[ramparts] += np.where(joints, -0.15, stone_out)
     # single trees: the treetops of the smoothed canopy, and what slopes up to them
     crowns = vegetation & ~m_building & ~m_stone & ~m_deck
     canopy = np.where(crowns, np.maximum(gaussian_filter(z, 0.4 * PX) - ground, 0), 0)
@@ -981,6 +1083,10 @@ def main():
 
     # the trees themselves are models: below them only a soft, dark understorey without holes
     trees_out = plant(tree, summits, canopy, ground, rng)
+    if place.get("ramparts"):  # crowns end where the walls begin
+        room = from_wall[np.clip(fine_shape[0] - 1 - (trees_out[:, 1] * PX).astype(int), 0, None), np.clip((trees_out[:, 0] * PX).astype(int), 0, fine_shape[1] - 1)] - 0.8
+        trees_out[:, 4] = np.minimum(trees_out[:, 4], room)
+        trees_out = trees_out[trees_out[:, 4] > 0.8]
     share = np.maximum(gaussian_filter(crowns.astype("float32"), 1.5 * PX), 1e-3)
     under = 0.6 * gaussian_filter(np.where(crowns, canopy, 0), 1.5 * PX) / share * np.minimum(share * 1.3, 1)
     z[crowns] = (ground + under)[crowns]
@@ -1003,6 +1109,8 @@ def main():
     lab, _ = label(~m_building)
     small = (np.bincount(lab.ravel()) < 250 * PX ** 2)[lab]
     slits = distance_transform_edt(distance_transform_edt(~m_building) < 2.5 * PX) > 2.5 * PX
+    lab, _ = label(~m_building & ~slits)  # also the courtyards that a slit joins to the street
+    small |= (np.bincount(lab.ravel()) < 250 * PX ** 2)[lab] & (lab > 0)
     wells = (small | slits) & ~(m_building | m_roads | m_deck | m_stone | water | vegetation)
     near = np.maximum(gaussian_filter(m_building.astype("float32"), 3 * PX), 1e-3)
     level = gaussian_filter(np.where(m_building, surface, 0), 3 * PX) / near
@@ -1076,6 +1184,8 @@ def main():
     for kind, g in land:
         at, inside = stamp(g)
         colour[at][inside] = [int(COLOURS[kind][i:i + 2], 16) for i in (1, 3, 5)]
+    if place.get("ramparts"):
+        contour &= ~site
     if "steep" in place:  # ramparts and cliffs
         paint(gaussian_filter((slope > 1).astype("float32"), 0.5 * PX) > 0.5, place["steep"])
     paint(contour, "contour")
@@ -1098,6 +1208,14 @@ def main():
             foam = gaussian_filter((foam & water).astype("float32"), 0.12 * PX)[water, None] * strength
             colour[water] = (colour[water] * (1 - foam) + 255 * foam).astype("uint8")
 
+    if place.get("petals"):  # fallen blossom that drifts on the water in rafts, thickest along the banks, invented
+        petal_rng = np.random.default_rng(7)
+        flecks = [gaussian_filter(petal_rng.standard_normal(fine_shape).astype("float32"), s * PX) for s in (5, 0.8, 0.14)]
+        rafts, swirls, single = (a / a.std() for a in flecks)
+        near = 1.5 * np.exp(-distance_transform_edt(water) / PX / 7)
+        shown = np.clip((rafts + 0.7 * swirls + 0.6 * single + near - 1.75) * 1.5, 0, 0.85)[water, None]
+        colour[water] = (colour[water] * (1 - shown) + np.array((252, 208, 220)) * shown).astype("uint8")
+
     m_paths, m_rails, m_casing = burn(paths), burn(rails), burn([g.buffer(CASING) for g in all_roads])
     m_paths &= ~z_tidal & ~burn(stages)  # routes over the sand
     m_kinds = [(burn(geoms), kind) for kind, geoms in roads]
@@ -1119,9 +1237,18 @@ def main():
     leaves = rgb("vegetation") * np.stack([1 + light + warm, 1 + light, 1 + light - warm], 1)
     colour[vegetation] = np.clip(colour[vegetation] * (0.72, 0.82, 0.72), 0, 255).astype("uint8")  # dark below the trees
     if "blossom" in place:  # cherry trees: a share of the small trees in parks, invented
-        park = burn([g for t, g in osm if t.get("leisure") in ("park", "garden") and g.area]).ravel()[summits]
-        pink = park & (canopy.ravel()[summits] < 9) & (rng.random(n_trees) < place["blossom"])
+        park = burn([g for t, g in osm if (t.get("leisure") in ("park", "garden") or t.get("castle_type")) and g.area]).ravel()[summits]
+        pink = park & (canopy.ravel()[summits] < (16 if place.get("ramparts") else 9)) & (rng.random(n_trees) < place["blossom"])
+        if place.get("blossom_bank"):  # most of the trees that lean over the water: distance (m)
+            pink |= (distance_transform_edt(~water).ravel()[summits] < place["blossom_bank"] * PX) & (rng.random(n_trees) < 0.85)
         leaves[pink] = rgb("blossom") * (1 + 0.6 * light[pink, None])
+    if "autumn" in place:  # groups of maples and oaks between the evergreens, invented
+        patch = gaussian_filter(rng.standard_normal(fine_shape).astype("float32"), 9 * PX).ravel()[summits]
+        order = np.argsort(np.argsort(patch / patch.std() + rng.normal(0, 0.8, n_trees))) / n_trees / place["autumn"]
+        for k, value in enumerate(("#d23a2a", "#e8622c", "#f0922f", "#f5bd3c", "#c9b23f")):
+            some = (order >= k / 5) & (order < (k + 1) / 5)
+            leaves[some] = np.array([int(value[j:j + 2], 16) for j in (1, 3, 5)]) * (1 + 0.6 * light[some, None])
+        colour[vegetation] = np.clip(leaves[tree[vegetation]] * 0.55, 0, 255).astype("uint8")
     paint(m_deck, "deck")
     paint_transport(m_deck)  # again, for what runs over the bridges
     paint(wells, "yard")
@@ -1131,11 +1258,20 @@ def main():
     if "keep" in COLOURS:
         paint(m_stone & burn([g.buffer(1) for t, g in osm if t.get("building") == "castle"]), "keep")
 
+    if place.get("ramparts"):
+        paint(ramparts, "rampart")
+        colour[ramparts] = np.clip(colour[ramparts] * (np.where(joints, 0.7, stone_light)[:, None]), 0, 255).astype("uint8")
+
     def paint_hex(g, value):
         at, cover = stamp(g, 5)
         rgb = np.array([int(value[j:j + 2], 16) for j in (1, 3, 5)])
         colour[at] = np.round(colour[at] + cover[..., None] * (rgb - colour[at].astype(float)))
 
+    for x, y, base, angle in place.get("keep", []):  # a model stands here instead of the LiDAR
+        a = np.array((np.cos(angle), np.sin(angle)))
+        site = burn([block_at((x + bounds[0], y + bounds[1]), a, 38.5, 30.5)])
+        z[site] = base
+        paint(site, "stone")
     if boats:
         paint(m_pontoon, "pontoon")
     for parts in boats:
@@ -1144,7 +1280,7 @@ def main():
     for i, (body, head) in enumerate(sheep_parts):
         paint_hex(head, "#3b342e")
         paint_hex(body, "#4a413a" if i == 7 else "#fffdf6")  # one black sheep
-    assert np.isfinite(z).all() and z.min() >= dsm.min() - 1 and z.max() <= dsm.max() + 1, "bad heights"
+    assert np.isfinite(z).all() and z.min() >= min(dsm.min(), dtm.min()) - 1 and z.max() <= dsm.max() + 1, f"bad heights: {z.min()} to {z.max()}, LiDAR {dsm.min()} to {dsm.max()}"
     assert m_building.any() and vegetation.any(), "no buildings or no vegetation found"
     with open(os.path.join(out, "px.txt"), "w") as f:  # for render_map.py
         f.write(str(PX))
@@ -1157,8 +1293,35 @@ def main():
     Image.fromarray(open_water.astype("uint8") * 255).save(os.path.join(out, "water.png"))
     cars = [(x, y, ground[int((fine_shape[0] / PX - y) * PX), int(x * PX)], np.arctan2(a[1], a[0])) for (x, y), a in ((m - bounds[:2], a) for m, a in cars)]
     ferries = [(x - bounds[0], y - bounds[1], water_level, np.radians(90 - bearing), length, width) for x, y, bearing, length, width in place.get("moored", [])]
-    np.savez(os.path.join(out, "objects.npz"), trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
-             cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
+    if "cloud_sea" in place:  # the top of the clouds in the valley, invented: lowest along the ground above the second height
+        level, summit = place["cloud_sea"]
+        sea = ground[::PX, ::PX]  # 1 m cells
+        away = np.clip((distance_transform_edt(sea < summit) - 12) / 90, 0, 1)
+        rows, cols = np.mgrid[:sea.shape[0], :sea.shape[1]]
+        puffs = np.zeros(sea.shape)
+        for size, count, share in ((26, 260, 1), (11, 1500, 0.55), (5, 6000, 0.35)):
+            bumps = np.zeros(sea.shape)
+            for i, j, r in zip(rng.uniform(0, sea.shape[0], count), rng.uniform(0, sea.shape[1], count), size * rng.uniform(0.6, 1.3, count)):
+                at = np.s_[max(0, int(i - r)):int(i + r) + 2, max(0, int(j - r)):int(j + r) + 2]
+                bumps[at] = np.maximum(bumps[at], np.sqrt(np.maximum(r * r - (rows[at] - i) ** 2 - (cols[at] - j) ** 2, 0)))
+            puffs += share * bumps
+        sea = level + 26 * away ** 1.5 + puffs * (0.35 + 0.65 * away) - 16
+    else:
+        sea = np.zeros((0, 0))
+    rowboats = []
+    if "rowboats" in place:  # hired boats, invented: how many, and where
+        count, area = place["rowboats"]
+        off_shore = distance_transform_edt(water) / PX
+        area, (x0, y0, x1, y1) = Polygon(area), Polygon(area).bounds
+        for _ in range(20000):
+            x, y = rng.uniform((x0, y0), (x1, y1))
+            i, j = int((fine_shape[0] / PX - y) * PX), int(x * PX)
+            if len(rowboats) < count and area.contains(Point(x, y)) and off_shore[i, j] > 7 and all(np.hypot(x - b[0], y - b[1]) > 12 for b in rowboats):
+                rowboats.append((x, y, z[i, j], rng.uniform(0, 2 * np.pi)))
+        assert len(rowboats) == count, "no room for the rowing boats"
+    np.savez(os.path.join(out, "objects.npz"), rowboats=np.reshape(rowboats, (-1, 4)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
+             cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), keep=np.reshape(place.get("keep", []), (-1, 4)),
+             herons=np.reshape(place.get("herons", []), (-1, 5)), clouds=np.reshape(place.get("clouds", []), (-1, 5)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
     print(f"{name}: {fine_shape[1]}x{fine_shape[0]} px, height {z.min():.1f} to {z.max():.1f} m, "
           f"buildings {m_building.mean():.1%}, vegetation {vegetation.mean():.1%}, water {water.mean():.1%}")
 

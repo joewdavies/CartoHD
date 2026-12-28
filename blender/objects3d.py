@@ -8,6 +8,8 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+import japan
+
 CARS = ("#f4f4f2", "#c9cdd1", "#8b9299", "#3c4248", "#b8382f", "#35608f", "#f4f4f2", "#5b6066")
 
 
@@ -260,7 +262,7 @@ def add_objects(folder, ground, corner, metre, exaggeration):
     leaf = new_material("leaf")
     broad, firs = [broadleaf(i, leaf) for i in range(8)], [conifer(i, leaf) for i in range(3)]
     for (x, y, z, height, radius), colour in zip(data["trees"], linear(data["leaves"]) * (1.03, 1.19, 1.08)):
-        fir = height > 11 and height / radius > 5.5 and rng.random() < 0.45  # a guess: some of the tall narrow ones
+        fir = height > 11 and height / radius > 5.5 and rng.random() < 0.45 and colour[1] > colour[0]  # a guess: some of the tall narrow ones
         width = radius * (1.2 if fir else 1.14) * rng.uniform(0.95, 1.08)
         size = np.array((width, width * rng.uniform(0.92, 1.08), height * 0.85 if fir else min(height * 0.85, 1.9 * radius)))
         add(firs[rng.integers(3)] if fir else broad[rng.integers(8)], np.array((x, y, z + height * 1.03)), size,
@@ -273,5 +275,24 @@ def add_objects(folder, ground, corner, metre, exaggeration):
 
     for x, y, z, angle, length, width in data["ferries"]:
         add(ferry_mesh(length, width), np.array((x, y, z)), np.ones(3), angle, np.ones(3))
+
+    if len(data["rowboats"]):
+        kinds = [japan.rowboat_mesh(colour) for colour in ("#fbf7ee", "#e2553f", "#f2c14b", "#3f7fb5")]
+        for k, (x, y, z, angle) in enumerate(data["rowboats"]):
+            add(kinds[k % 4], np.array((x, y, z)), np.full(3, 1.7), angle, np.ones(3))  # larger than life, to be seen
+    for x, y, z, angle in data["keep"]:
+        add(japan.keep_mesh(), np.array((x, y, z)), np.ones(3), angle, np.ones(3))
+    if len(data["herons"]):
+        beats = [japan.heron_mesh(beat) for beat in (0.25, 0.9, -0.5)]
+        for k, (x, y, z, angle, span) in enumerate(data["herons"]):
+            add(beats[k % 3], np.array((x, y, z)), np.full(3, span), angle, np.ones(3))
+    if len(data["clouds"]):
+        white = japan.cloud_material(data["clouds"][0][4] * metre)
+        for k, (x, y, z, angle, length) in enumerate(data["clouds"]):
+            add(japan.cloud_mesh(k, white), np.array((x, y, z)), np.full(3, length), angle, np.ones(3))
+
+    if data["cloud_sea"].size:
+        sea = japan.cloud_sea_mesh(data["cloud_sea"], japan.cloud_material(60 * metre, 1 / 45))
+        add(sea, np.zeros(3), np.ones(3), 0, np.ones(3))
 
     wet(ground, os.path.join(folder, "water.png"), metre)

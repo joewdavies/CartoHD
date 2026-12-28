@@ -88,7 +88,7 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
-  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `ronda`, `toledo`.
+  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
@@ -129,6 +129,16 @@ required. The rest is optional:
 | `colours` | other colours for this place, with the same names as `COLOURS` in `prep_map.py` |
 | `steep` | the colour of ground steeper than 45°, such as `"stone"` for ramparts or `"rock"` for cliffs |
 | `blossom` | share of the small trees in parks to draw as cherry trees in flower, from 0 to 1. Invented |
+| `blossom_bank` | most trees within this many metres of water flower too. Invented |
+| `autumn` | share of the trees in autumn colours, from 0 to 1. Invented |
+| `petals` | `True` for fallen blossom that drifts on the water. Invented |
+| `rowboats` | rowing boats: how many, and the outline of where to scatter them. Invented |
+| `herons`, `clouds` | birds as `(x, y, height, direction, wingspan)` and clouds as `(x, y, height, direction, length)`. Invented |
+| `cloud_sea` | fills the valleys with cloud: the height of its top, and of the highest puffs. Invented |
+| `ramparts` | ruined castles with a `castle_type` in OSM: draws the steep walls above this ground height in pale blocks. The walls are measured, the blocks invented |
+| `keep` | the keep of Himeji Castle as a 3D model: position, height of its foot, direction |
+| `tiled_gates` | `True` to give historic city gates a tiled roof instead of stone |
+| `seal` | four characters in a red seal beside the title. Needs the Windows font Yu Gothic Bold |
 | `cranes` | `True` to remove construction cranes, for classified point clouds only |
 | `ground` | for open country: the land colour where OSM maps nothing, such as `"field"`. See below |
 | `areas` | ground that OSM does not map: its colour, such as `"pedestrian"` for concrete, and its outline |
@@ -159,7 +169,8 @@ The sheep are invented, and drawn about three times life size. For example:
 | `switzerland` | classified point cloud | LiDAR classes | automatic, 1 km tiles |
 | `swiss_rasters` | 0.5 m surface and terrain models, lighter for large areas | OpenStreetMap outlines, height | automatic, 1 km tiles |
 | `puerto_rico`, `new_york`, `san_francisco` | [USGS point clouds](https://usgs.entwine.io), no classes for buildings or trees | OpenStreetMap outlines, height | automatic, only the map area |
-| `hyogo` | 0.5 m surface and terrain models, only the sheet around Himeji so far | OpenStreetMap outlines, height | automatic, one large zip per model |
+| `tokyo` | 0.5 m terrain model and point cloud without classes, 2024. The sheets of the inner Imperial Palace are not published | OpenStreetMap outlines, height | automatic, sheets of 400 x 300 m, 115 MB each |
+| `hyogo`, `hyogo_takeda` | 0.5 m surface and terrain models, only the sheets around Himeji and Takeda Castle so far | OpenStreetMap outlines, height | automatic, one large zip per model |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |
 
 The Spanish [download site](https://centrodedescargas.cnig.es/CentroDescargas/lidar-tercera-cobertura) checks that
@@ -175,4 +186,5 @@ afterwards: it enlarges the darkest spots, where mistakes show. `--layout` only 
 - `places.py`: sources and places. Places in `tmp/private_places.py` (a Python dict) stay out of git.
 - `prep_map.py`: heights, colours, and the positions of trees and cars.
 - `objects3d.py`: the 3D trees, cars, water and building models. Tree shapes are invented; positions and sizes come from the LiDAR.
+- `japan.py`: the castle keep, herons, rowing boats and clouds that it places on the maps of Japan.
 - `models` in a place: a swissBUILDINGS3D tile for clean roofs. `closeups`: middle of each detail image, in metres.

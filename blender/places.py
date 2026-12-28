@@ -50,12 +50,20 @@ SOURCES = {
     "new_york": dict(crs=32118, cell=0.5, ept=USGS.format("NY_NewYorkCity"), credit="LiDAR: USGS 3D Elevation Program."),
     "san_francisco": dict(crs=32610, cell=0.5, ept=USGS.format("CA_SanFrancisco_1_B23"), credit="LiDAR 2023: USGS 3D Elevation Program."),
     # text files in zips, one of them for each sheet
-    "hyogo": dict(crs=6673, cell=0.5, cogs={k: "https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/" + n + "/TXT/05/OE/28/05OE28.zip"
-                                            for k, n in (("dsm", "DSM"), ("dtm", "DEM"))},
-        credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0)."),
+    **{name: dict(crs=6673, cell=0.5, credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0).", cogs={  # one sheet of 4 x 3 km
+        k: f"https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/{n}/TXT/05/{sheet}/05{sheet.replace('/', '')}.zip"
+        for k, n in (("dsm", "DSM"), ("dtm", "DEM"))}) for name, sheet in (("hyogo", "OE/28"), ("hyogo_takeda", "MF/51"))},
+    "tokyo": dict(crs=6677, cell=0.5, cogs=dict(dsm=None, dtm=None), tokyo="https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Tokyo/2024/01/LP",
+                  credit="LiDAR 2024: Tokyo Metropolitan Government (CC BY)."),
     # the Spanish site asks for a human: download the tiles by hand into tmp/<place>/input
     "spain": dict(crs=25830, cell=0.5, credit="LiDAR: PNOA-LiDAR, CC-BY 4.0 scne.es."),
 }
+
+ANIME = dict(look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
+    "ground": "#f8f0d0", "town": "#f8efdb", "field": "#dbe99a", "grass": "#b4dc74", "wood": "#8fc862", "pitch": "#86c667", "court": "#e6b896",
+    "play": "#f3dca6", "parking": "#ece6da", "yard": "#ece2cc", "rock": "#d6cbb4", "water": "#7ecfca", "casing": "#bba98a",
+    "primary": "#f7cd84", "secondary": "#fbe3a8", "minor": "#fffaee", "pedestrian": "#f7e3cf", "path": "#d9bd8b", "contour": "#cfa26b", "deck": "#e4dac6",
+    "vegetation": "#62ae52", "building": "#6d97b3", "stone": "#d3c6aa", "keep": "#fbf6ea", "rampart": "#fff6e2", "blossom": "#f7b7c9"})
 
 # bounds are xmin, ymin, xmax, ymax in whole metres, in the CRS of the source.
 # Only by the sea: water is the height (m) of its surface when the LiDAR was flown, and high_tide the ground
@@ -155,13 +163,23 @@ PLACES = {
         ("Warden's House", 362, 202, 2.7, "ne"), ("Agave Trail", 453, 92, 2.7, "se")]),
     "himeji": dict(source="hyogo", closeups={"castle": (450, 308), "blossom": (250, 150), "moat": (150, 367)},
                      title="Himeji", subtitle="Hyōgo, Japan", bounds=(32540, -129000, 33420, -128200), px=6, steep="stone", blossom=0.4,
-                   look=dict(sun_colour=(1, 0.93, 0.8), sky=(0.72, 0.87, 1), sky_strength=0.55), colours={  # like an animated film
-        "ground": "#f8f0d0", "town": "#f8efdb", "field": "#dbe99a", "grass": "#b4dc74", "wood": "#8fc862", "pitch": "#86c667", "court": "#e6b896",
-        "play": "#f3dca6", "parking": "#ece6da", "yard": "#ece2cc", "rock": "#d6cbb4", "water": "#7ecfca", "casing": "#bba98a",
-        "primary": "#f7cd84", "secondary": "#fbe3a8", "minor": "#fffaee", "pedestrian": "#f7e3cf", "path": "#d9bd8b", "contour": "#cfa26b", "deck": "#e4dac6",
-        "vegetation": "#62ae52", "building": "#6d97b3", "stone": "#d3c6aa", "keep": "#fbf6ea", "blossom": "#f7b7c9"},
+                   keep=[(445.6, 300.2, 46, 3.051)],
+                   herons=[(392, 262, 82, 0.55, 8), (381, 263, 80, 0.5, 7.5), (388, 250, 84, 0.62, 8), (369, 262, 79, 0.45, 7.5), (381, 238, 82, 0.6, 7.5)],
+                   clouds=[(528, 372, 150, 0.35, 85), (236, 372, 155, -0.2, 80)],
+                   **ANIME,
                    labels=[("Himeji Castle", 447, 298, 2.6, "ne"), ("Sannomaru", 312, 70, 2), ("Kōko-en", 78, 165, 2), ("Museum of Art", 715, 268, 1.8),
                            ("Shirotopia Park", 545, 560, 2), ("Inner Moat", 175, 48, 1.8)]),
+    "tokyo": dict(source="tokyo", closeups={"budokan": (356, 420), "boats": (170, 120), "blossom": (260, 250)}, title="Tokyo",
+                  subtitle="Chidorigafuchi Moat, Japan", bounds=(-7910, -34445, -7250, -33835), px=8, contours=5, blossom=0.3, blossom_bank=30, petals=True, tiled_gates=True,
+                  cars=True, seal="千鳥ヶ淵", **ANIME, rowboats=(16, [(120, 40), (260, 40), (260, 100), (190, 160), (150, 220), (120, 160)]),
+                  herons=[(306, 78, 60, 0.75, 10), (294, 83, 58, 0.7, 9.5), (301, 65, 61, 0.82, 10), (281, 86, 57, 0.66, 9.5), (295, 52, 60, 0.8, 9.5)],
+                  clouds=[(40, 560, 150, 0.3, 120), (622, 585, 150, -0.35, 120)],
+                  labels=[("Nippon Budokan", 356, 428, 3, "ne"), ("Chidorigafuchi", 268, 24, 3), ("Boat Pier", 137, 139, 2.7, "nw"), ("Tayasu Gate", 305, 505, 2.7, "nw"),
+                          ("Kitanomaru Park", 470, 225, 3), ("Ushigafuchi", 520, 455, 2.7)]),
+    "takeda": dict(source="hyogo_takeda", closeups={"keep": (160, 215), "north-bailey": (285, 275), "south-bailey": (170, 100)}, title="Takeda Castle", subtitle="Asago, Hyōgo, Japan", bounds=(44915, -77700, 45315, -77330), px=10,
+                   ramparts=318, blossom=0.75, seal="竹田城跡", **ANIME, cloud_sea=(292, 322),
+                   herons=[(232, 150, 372, 0.7, 7), (221, 153, 370, 0.65, 6.5), (228, 139, 373, 0.78, 7), (210, 155, 369, 0.6, 6.5), (222, 128, 371, 0.75, 6.5)],
+                   labels=[("Keep Site", 163, 217, 2.8, "ne"), ("North Bailey", 306, 281, 2.8, "ne"), ("South Bailey", 158, 97, 2.8, "se"), ("Flower Residence", 104, 254, 2.8, "nw")]),
     "florence": dict(source="florence", closeups={"duomo": (750, 1288), "ponte-vecchio": (512, 750), "palazzo-vecchio": (725, 862)},
                      title="Florence", subtitle="Tuscany, Italy", bounds=(680850, 4847850, 682500, 4849450), cars=True,
                      labels=[
