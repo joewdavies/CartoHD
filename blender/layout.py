@@ -56,12 +56,12 @@ margin, band = round(4 * u), round(15 * u)
 page = Image.new("RGB", (w + 2 * margin, h + margin + band), PAPER)
 # a soft shadow on the paper, away from the sun of the map
 shadow = Image.new("L", page.size)
-offset = margin + 0.55 * u
-ImageDraw.Draw(shadow).rectangle((offset, offset, offset + w, offset + h), fill=130)
-page.paste(INK, mask=shadow.filter(ImageFilter.GaussianBlur(0.8 * u)))
+offset = margin + 0.4 * u
+ImageDraw.Draw(shadow).rectangle((offset, offset, offset + w, offset + h), fill=75)
+page.paste(INK, mask=shadow.filter(ImageFilter.GaussianBlur(0.9 * u)))
 page.paste(art, (margin, margin))
 draw = ImageDraw.Draw(page)
-draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline=INK, width=max(1, round(0.08 * u)))
+draw.rectangle((margin, margin, margin + w - 1, margin + h - 1), outline="#b5a992", width=max(1, round(0.06 * u)))
 
 # title
 base = margin + h + 7.2 * u
@@ -83,7 +83,7 @@ draw.text(((left + right) / 2, line - 0.8 * u), f"{bar} m", font=handwriting(3, 
 right = margin + w
 draw.text((right, base + 1.7 * u), AUTHORS, font=handwriting(2.1), fill=INK, anchor="rs")
 draw.text((right, base + 3.7 * u), f"{source['credit']} {OSM_CREDIT}", font=handwriting(1.12), fill=SOFT, anchor="rs")
-note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}."
+note = f"Heights × {place.get('look', {}).get('exaggeration', 1.3):g}. Invented: tree shapes{', surf' if 'surf' in place else ''}{', ferry' if 'moored' in place else ''}{', clouds, birds, castle details' if 'keep' in place else ''}."
 draw.text((right, base + 4.8 * u), f"{BUILDINGS_CREDIT} {note}" if "cogs" in source else note,
           font=handwriting(1.12), fill=SOFT, anchor="rs")
 
