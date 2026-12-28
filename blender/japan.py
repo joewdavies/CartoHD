@@ -1,4 +1,4 @@
-"""A castle keep, herons, rowing boats and clouds for the maps of Japan, for objects3d.py.
+"""A castle keep, temple halls, deer, visitors, herons, rowing boats and clouds for the maps of Japan, for objects3d.py.
 The keep of Himeji: position, size and roof heights are measured in the LiDAR, the details are simplified by hand."""
 import math
 
@@ -111,6 +111,24 @@ def gable(b, tier, side, shift, half, rise, reach=0.86):
     b.beam(front + (0, 0, rise + 0.2), back + (0, 0, rise + 0.2), 0.6, "joint")
 
 
+def gabled(b, x, y, edge, ridge):
+    """The top roof: a hipped skirt with a gabled roof on it. Returns half the length of the ridge."""
+    long, deep, waist = x - 2.3, y - 3.0, edge + 1.7
+    skirt(b, (long, deep), waist, (x, y), edge)
+    for s in (-1, 1):
+        rows = []
+        n = 4 * round(long / 0.42) + 1
+        for t in np.linspace(0, 1, 9):
+            z = waist + (ridge - waist) * (1 - t) ** 1.25
+            rows.append([(u, s * deep * t, z + 0.12 * (i % 4 == 0)) for i, u in enumerate(np.linspace(-long - 0.5, long + 0.5, n))])
+        b.grid(rows, lambda c: "joint" if c % 4 == 0 else "tile")
+        b.polygon([(s * long, -deep, waist), (s * long, deep, waist), (s * long, 0, ridge - 0.1)], "plaster")
+        for w in (-1, 1):
+            b.beam((s * (long + 0.5), 0, ridge), (s * (long + 0.5), w * deep, waist + 0.1), 0.45, "plaster")
+    b.beam((-long - 0.6, 0, ridge + 0.35), (long + 0.6, 0, ridge + 0.35), 0.8, "joint")
+    return long
+
+
 def keep_mesh():
     b = Builder()
     first = ROOFS[0]
@@ -125,24 +143,11 @@ def keep_mesh():
             inner = (ROOFS[k + 1][0] - 2.0, ROOFS[k + 1][1] - 2.0)
             skirt(b, inner, edge + 2.5, (x, y), edge)
             foot = edge + 2.3
-    # the top roof: a hipped skirt with a gabled roof on it
     x, y, edge = ROOFS[-1]
-    long, deep, waist = x - 2.3, y - 3.0, edge + 1.7
-    skirt(b, (long, deep), waist, (x, y), edge)
-    for s in (-1, 1):
-        rows = []
-        n = 4 * round(long / 0.42) + 1
-        for t in np.linspace(0, 1, 9):
-            z = waist + (RIDGE - waist) * (1 - t) ** 1.25
-            rows.append([(u, s * deep * t, z + 0.12 * (i % 4 == 0)) for i, u in enumerate(np.linspace(-long - 0.5, long + 0.5, n))])
-        b.grid(rows, lambda c: "joint" if c % 4 == 0 else "tile")
-        b.polygon([(s * long, -deep, waist), (s * long, deep, waist), (s * long, 0, RIDGE - 0.1)], "plaster")
-        for w in (-1, 1):
-            b.beam((s * (long + 0.5), 0, RIDGE), (s * (long + 0.5), w * deep, waist + 0.1), 0.45, "plaster")
-        # golden fish with raised tails at the ends of the ridge
+    long = gabled(b, x, y, edge, RIDGE)
+    for s in (-1, 1):  # golden fish with raised tails at the ends of the ridge
         for a, c, size in (((long - 0.2, 0.7), (long - 1.0, 1.1), 0.75), ((long - 0.2, 0.7), (long + 0.35, 2.1), 0.5), ((long + 0.35, 2.1), (long - 0.1, 2.8), 0.7)):
             b.beam((s * a[0], 0, RIDGE + a[1]), (s * c[0], 0, RIDGE + c[1]), size * 1.25, "gold")
-    b.beam((-long - 0.6, 0, RIDGE + 0.35), (long + 0.6, 0, RIDGE + 0.35), 0.8, "joint")
     # sides: 0 and 2 are the long ones
     for side in (1, 3):
         gable(b, 1, side, 0, 6.6, 4.9)
@@ -195,6 +200,78 @@ def pagoda_mesh(storeys):
     for z in np.linspace(edge + 4.7, edge + 8.2, 7):
         column(b, 0, 0, z, z + 0.2, 0.75, 0.75, "gold")
     return b.mesh("pagoda", {"tile": "#8d6246", "joint": "#a87a58", "plaster": "#e8482c", "gold": "#e2b04a"})
+
+
+# the halls and gates of Todai-ji. Roofs from below: half length, half width and height of the edge; then the height of the
+# ridge, and half its length for a hipped roof, None for a gabled one. Sizes from the outlines in OSM, the hall is 49 m high
+HALLS = {"great": (((36.5, 31.5, 13), (28, 23.5, 27)), 46, 13), "gate": (((20.5, 11, 9.5), (18.5, 10, 17)), 24.5, None),
+         "middle": (((16.8, 7.8, 7.5), (15, 7, 12.5)), 17.5, None)}
+
+
+def hall_mesh(kind):
+    """A temple hall with two roofs, its long side along x and its front towards -y."""
+    b = Builder()
+    roofs, ridge, half = HALLS[kind]
+    foot = 0
+    for (x, y, edge), following in zip(roofs, roofs[1:] + (None,)):
+        overhang = 0.18 * y
+        b.grid([outline((x - overhang, y - overhang), foot), outline((x - overhang, y - overhang), edge + 0.3)], "plaster", closed=True)
+        if following:
+            inner = (following[0] - 0.18 * following[1], 0.82 * following[1])
+            foot = edge + 0.5 * (x - inner[0])
+            skirt(b, inner, foot, (x, y), edge)
+    if half is None:
+        half = gabled(b, x, y, edge, ridge)
+    else:
+        skirt(b, (half, 0.25), ridge, (x, y), edge)
+        b.beam((-half - 0.6, 0, ridge + 0.5), (half + 0.6, 0, ridge + 0.5), 1.3, "joint")
+        for s in (-1, 1):  # golden tails at the ends of the ridge
+            b.beam((s * half, 0, ridge + 0.6), (s * (half + 0.9), 0, ridge + 2.2), 1.9, "gold")
+            b.beam((s * (half + 0.9), 0, ridge + 2.2), (s * (half + 0.1), 0, ridge + 3.6), 1.4, "gold")
+        # the arched gable over the entrance
+        x, y, edge = roofs[0]
+        u = np.linspace(-1, 1, 33)
+        arch = edge + 0.7 + 3.6 * (0.5 + 0.5 * np.cos(np.pi * u)) ** 0.8
+        b.grid([[(6.5 * v, w, z + 0.12 * (i % 4 == 0)) for i, (v, z) in enumerate(zip(u, arch))] for w in np.linspace(-y - 0.6, -y + 8, 9)],
+               lambda c: "joint" if c % 4 == 0 else "tile")
+        front = [(6.5 * v, -y - 0.6, z) for v, z in zip(u, arch)]
+        for p, q in zip(front, front[1:]):
+            b.beam(p, q, 0.6, "gold")
+    return b.mesh("hall " + kind, {"tile": "#6d97b3", "joint": "#a5c1d1", "plaster": "#f3e6d2", "gold": "#f2b632"})
+
+
+def deer_mesh(antlers):
+    """A deer of Nara, standing, 1.5 m long, its head towards +x."""
+    b = Builder()
+    a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    b.grid([[(x, w * np.cos(v), z + h * np.sin(v)) for v in a] for x, w, h, z in (
+        (-0.62, 0.05, 0.06, 0.78), (-0.52, 0.19, 0.2, 0.75), (-0.2, 0.22, 0.24, 0.73), (0.2, 0.2, 0.23, 0.75), (0.42, 0.14, 0.18, 0.82),
+        (0.62, 0.08, 0.1, 1.08), (0.7, 0.1, 0.1, 1.2), (0.86, 0.07, 0.07, 1.17), (0.96, 0.03, 0.03, 1.14))], "fur", closed=True)
+    b.beam((-0.68, 0, 0.8), (-0.46, 0, 0.9), 0.24, "white")
+    for x, y in ((0.28, 0.12), (0.28, -0.12), (-0.42, 0.13), (-0.42, -0.13)):
+        b.beam((x, y, 0.65), (x, y, 0), 0.08, "fur")
+    for i, x in enumerate((-0.36, -0.22, -0.08, 0.06, 0.2)):  # spots
+        for s in (-1, 1):
+            b.beam((x, s * (0.1 + 0.03 * (i % 2)), 0.93), (x + 0.05, s * (0.1 + 0.03 * (i % 2)), 0.95), 0.05, "white")
+    for s in (-1, 1):
+        b.beam((0.68, s * 0.08, 1.26), (0.6, s * 0.24, 1.32), 0.08, "fur")
+        if antlers:
+            b.beam((0.7, s * 0.05, 1.28), (0.5, s * 0.2, 1.62), 0.05, "horn")
+            b.beam((0.58, s * 0.14, 1.48), (0.76, s * 0.2, 1.66), 0.045, "horn")
+    return b.mesh("deer", {"fur": "#b9703a", "white": "#fff6e6", "horn": "#6b4a33"})
+
+
+def visitor_mesh(colour, parasol):
+    """A visitor, 1.7 m tall, some under a paper parasol."""
+    b = Builder()
+    column(b, 0, 0, 0, 1.4, 0.2, 0.24, "clothes")
+    b.polygon([(0.24 * np.cos(v), 0.24 * np.sin(v), 1.4) for v in np.linspace(0, 2 * np.pi, 16, endpoint=False)], "clothes")
+    column(b, 0, 0, 1.42, 1.72, 0.13, 0.1, "hair")
+    b.polygon([(0.1 * np.cos(v), 0.1 * np.sin(v), 1.72) for v in np.linspace(0, 2 * np.pi, 16, endpoint=False)], "hair")
+    if parasol:
+        a = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        b.grid([[(r * np.cos(v), r * np.sin(v), z) for v in a] for r, z in ((0.62, 1.95), (0.4, 2.08), (0.04, 2.2))], lambda c: "clothes" if c % 3 else "white", closed=True)
+    return b.mesh("visitor", {"clothes": colour, "hair": "#33261f", "white": "#fff6e6"})
 
 
 def rowboat_mesh(colour):

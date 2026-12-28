@@ -88,7 +88,7 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
-  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `itsukushima`, `kiyomizu`, `ronda`, `toledo`.
+  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `itsukushima`, `kiyomizu`, `todaiji`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
@@ -138,6 +138,8 @@ required. The rest is optional:
 | `ramparts` | ruined castles with a `castle_type` in OSM: draws the steep walls above this ground height in pale blocks. The walls are measured, the blocks invented |
 | `keep` | the keep of Himeji Castle as a 3D model: position, height of its foot, direction |
 | `torii`, `pagodas` | the great gate of Itsukushima and a five-storied pagoda as 3D models: `(x, y, height of the foot, direction, size)`, and the number of storeys for pagodas. Details are invented |
+| `halls` | the great hall (0), south gate (1) and middle gate (2) of Tōdai-ji as 3D models: `(x, y, height of the foot, direction, kind)`. Simplified from outlines in OSM |
+| `deer`, `visitors` | how many, and the outline of where to scatter them, as a list of groups. Invented, and drawn larger than life |
 | `platforms` | open wooden decks, such as the stage of Kiyomizu-dera: a point inside the building in OSM, and the height of the floor |
 | `tiled_gates` | `True` to give historic city gates a tiled roof instead of stone |
 | `seal` | four characters in a red seal beside the title. Needs the Windows font Yu Gothic Bold |

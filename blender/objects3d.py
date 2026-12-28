@@ -280,6 +280,16 @@ def add_objects(folder, ground, corner, metre, exaggeration):
         kinds = [japan.rowboat_mesh(colour) for colour in ("#fbf7ee", "#e2553f", "#f2c14b", "#3f7fb5")]
         for k, (x, y, z, angle) in enumerate(data["rowboats"]):
             add(kinds[k % 4], np.array((x, y, z)), np.full(3, 1.7), angle, np.ones(3))  # larger than life, to be seen
+    for name, kinds, size in (
+            ("deer", [lambda k=k: japan.deer_mesh(k == 1) for k in range(3)], 2.6),  # also larger than life
+            ("visitors", [lambda c=c, k=k: japan.visitor_mesh(c, k % 3 == 0) for k, c in enumerate(
+                ("#e2553f", "#3f6fa5", "#f4efe4", "#f2c14b", "#5b8f6a", "#d97a9b", "#e2553f", "#54505a"))], 1.9)):
+        if len(data[name]):
+            kinds = [make() for make in kinds]
+            for k, (x, y, z, angle) in enumerate(data[name]):
+                add(kinds[k % len(kinds)], np.array((x, y, z)), np.full(3, size), angle, np.ones(3))
+    for x, y, z, angle, kind in data["halls"]:
+        add(japan.hall_mesh(list(japan.HALLS)[int(kind)]), np.array((x, y, z)), np.ones(3), angle, np.ones(3))
     for kind, model in (("torii", japan.torii_mesh), ("pagodas", japan.pagoda_mesh)):
         for x, y, z, angle, size, *storeys in data[kind]:
             add(model(*storeys), np.array((x, y, z)), np.full(3, size), angle, np.ones(3))

@@ -225,7 +225,7 @@ def roof_height(g, x, y, slope, hipped=False):
     return slope * shapely_distance(points(x, y), g.exterior)
 
 
-def model_surface(out, bounds, cell, crs, platforms=()):
+def model_surface(out, bounds, cell, crs, platforms=(), halls=()):
     """For places without an open surface model: the 1 m terrain of Japan's mapping agency, estimated canopy heights,
     and roofs modelled on the outlines in OSM. The sea has no terrain and is put at -1 m."""
     paths = [os.path.join(out, n + ".tif") for n in ("dsm", "dtm", "canopy")]
@@ -295,7 +295,7 @@ def model_surface(out, bounds, cell, crs, platforms=()):
         storeys = float(t.get("building:levels", 1 if shrine or g.area < 40 else 2))
         eaves = floor + (3 + g.area / 400 if shrine else 2.9 * storeys)
         flat = storeys > 3 or t["building"] in ("hotel", "university", "school")
-        if any(g.contains(Point(bounds[0] + east, bounds[1] + north)) for east, north, _ in platforms):
+        if any(g.contains(Point(bounds[0] + east, bounds[1] + north)) for east, north, *_ in (*platforms, *halls)):
             continue
         roof = eaves + (0 if flat else roof_height(g, px[at], py[at], 0.62 if shrine else 0.48, t.get("roof:shape") in ("hipped", "pyramidal")))
         surface[at] = np.where(inside, roof, np.where(eave, np.maximum(surface[at], eaves), surface[at]))
@@ -834,7 +834,7 @@ def main():
             dsm, trees, building = remove_cranes(dsm, dtm, trees, building, cell)
     else:
         if "modelled" in source:
-            model_surface(out, bounds, cell, source["crs"], place.get("platforms", []))
+            model_surface(out, bounds, cell, source["crs"], place.get("platforms", []), place.get("halls", []))
         if "tokyo" in source:
             read_tokyo(source["tokyo"], out, bounds, cell)
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
@@ -842,7 +842,7 @@ def main():
            if t.get("building") != "no" and t.get("location") != "underground" and t.get("parking") != "underground"]
     for x, y, east, north in place.get("moved", []):
         osm = [(t, translate(g, east, north) if "building" in t and g.area and g.distance(Point(x, y)) < 0.5 else g) for t, g in osm]
-    models_3d = [Point(bounds[0] + x, bounds[1] + y).buffer(r) for r, key in ((9, "torii"), (3, "pagodas")) for x, y, *_ in place.get(key, [])]
+    models_3d = [Point(bounds[0] + x, bounds[1] + y).buffer(r) for r, key in ((9, "torii"), (3, "pagodas"), (3, "halls")) for x, y, *_ in place.get(key, [])]
     osm = [(t, g) for t, g in osm if not ("building" in t and any(map(g.intersects, models_3d)))]
     coarse_shape, coarse_tf = grid(bounds, cell)
     fine_shape, fine_tf = grid(bounds, 1 / PX)
@@ -1185,6 +1185,9 @@ def main():
         z[clear] = ground[clear]
         stone_light, stone_out, joints = masonry(ramparts, rng)
         z[ramparts] += np.where(joints, -0.15, stone_out)
+    if "modelled" in source:  # lumps of the estimated canopy that are too low or small to be trees
+        bare = ~(vegetation | m_building | m_deck | m_stone | water)
+        z[bare] = ground[bare]
     # single trees: the treetops of the smoothed canopy, and what slopes up to them
     crowns = vegetation & ~m_building & ~m_stone & ~m_deck
     canopy = np.where(crowns, np.maximum(gaussian_filter(z, 0.4 * PX) - ground, 0), 0)
@@ -1386,6 +1389,21 @@ def main():
             plank = ((bounds[0] + j / PX) * across[0] + (bounds[3] - i / PX) * across[1]) / 0.7
             shade = np.random.default_rng(5).uniform(0.88, 1.08, 1000)[np.floor(plank).astype(int) % 1000] * np.where(plank % 1 < 0.14, 0.7, 1)
             colour[m] = np.clip(np.array(rgb("stage")) * shade[:, None], 0, 255).astype("uint8")
+    if "modelled" in source:  # rows of tiles down the slope, or layers of bark across it
+        for g in buildings:
+            at, m = stamp(g)
+            if min(m.shape) < 2 or any(g.contains(Point(bounds[0] + p[0], bounds[1] + p[1])) for p in place.get("platforms", [])):
+                continue
+            a, b = (np.array(p) for p in g.minimum_rotated_rectangle.exterior.coords[:2])
+            a = (b - a) / np.linalg.norm(b - a)
+            south, east = np.gradient(z[at] * PX)
+            i, j = np.indices(m.shape)
+            along, across = (j * a[0] - i * a[1]) / PX, (j * a[1] + i * a[0]) / PX
+            falls_along = np.abs(east * a[0] - south * a[1]) > np.abs(east * a[1] + south * a[0])
+            bark = "shrine" in COLOURS and any(g.equals(s) for s in shrines)
+            groove = m & m_building[at] & (np.hypot(south, east) > 0.2) & (np.where(falls_along != bark, across, along) % 0.95 < 0.3)
+            z[at][groove] -= 0.03 if bark else 0.09
+            colour[at][groove] = (colour[at][groove] * (0.93 if bark else 0.88)).astype("uint8")
     paint(m_stone, "stone")
     if "keep" in COLOURS:
         paint(m_stone & burn([g.buffer(1) for t, g in osm if t.get("building") == "castle"]), "keep")
@@ -1440,19 +1458,24 @@ def main():
         sea = level + 26 * away ** 1.5 + puffs * (0.35 + 0.65 * away) - 16
     else:
         sea = np.zeros((0, 0))
-    rowboats = []
-    if "rowboats" in place:  # hired boats, invented: how many, and where
-        count, area = place["rowboats"]
-        off_shore = distance_transform_edt(water) / PX
-        area, (x0, y0, x1, y1) = Polygon(area), Polygon(area).bounds
-        for _ in range(20000):
-            x, y = rng.uniform((x0, y0), (x1, y1))
-            i, j = int((fine_shape[0] / PX - y) * PX), int(x * PX)
-            if len(rowboats) < count and area.contains(Point(x, y)) and off_shore[i, j] > 7 and all(np.hypot(x - b[0], y - b[1]) > 12 for b in rowboats):
-                rowboats.append((x, y, z[i, j], rng.uniform(0, 2 * np.pi)))
-        assert len(rowboats) == count, "no room for the rowing boats"
+
+    def scatter(groups, room, gap):
+        """Invented things at random: how many, and the outline of where."""
+        things = []
+        for count, area in groups:
+            before, area, (x0, y0, x1, y1) = len(things), Polygon(area), Polygon(area).bounds
+            for _ in range(20000):
+                x, y = rng.uniform((x0, y0), (x1, y1))
+                i, j = int((fine_shape[0] / PX - y) * PX), int(x * PX)
+                if len(things) - before < count and area.contains(Point(x, y)) and room[i, j] and all(np.hypot(x - b[0], y - b[1]) > gap for b in things):
+                    things.append((x, y, z[i, j], rng.uniform(0, 2 * np.pi)))
+            assert len(things) - before == count, f"room for only {len(things) - before} of {count}"
+        return np.reshape(things, (-1, 4))
+    rowboats = scatter([place["rowboats"]] if "rowboats" in place else [], distance_transform_edt(water) > 7 * PX, 12)
+    free = distance_transform_edt(~(m_building | water | vegetation | m_stone)) > 1.8 * PX
+    deer, visitors = scatter(place.get("deer", []), free, 3.5), scatter(place.get("visitors", []), free, 2.2)
     np.savez(os.path.join(out, "objects.npz"), torii=np.reshape(place.get("torii", []), (-1, 5)), pagodas=np.reshape(place.get("pagodas", []), (-1, 6)),
-             rowboats=np.reshape(rowboats, (-1, 4)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
+             rowboats=rowboats, deer=deer, visitors=visitors, halls=np.reshape(place.get("halls", []), (-1, 5)), cloud_sea=sea, trees=trees_out[:, :5], leaves=np.clip(leaves, 0, 255)[trees_out[:, 5].astype(int)],
              cars=np.reshape(cars, (-1, 4)), ferries=np.reshape(ferries, (-1, 6)), keep=np.reshape(place.get("keep", []), (-1, 4)),
              herons=np.reshape(place.get("herons", []), (-1, 5)), clouds=np.reshape(place.get("clouds", []), (-1, 5)), roofs=roofs, walls=walls, roof_colour=rgb("building"))
     print(f"{name}: {fine_shape[1]}x{fine_shape[0]} px, height {z.min():.1f} to {z.max():.1f} m, "
