@@ -53,7 +53,7 @@ COLOURS = {
     "sand": "#ead9ae", "water": "#8fc1d6",
     "casing": "#a5977f", "primary": "#f6b758", "secondary": "#fbdc82", "minor": "#ffffff",
     "pedestrian": "#f3dccb", "path": "#c9ac7c", "rail": "#8d8781", "deck": "#d8d2c6",
-    "contour": "#c08a4a", "vegetation": "#8dbb55", "hedge": "#5f8f3c", "building": "#ee7440", "stone": "#cdb795",
+    "contour": "#c08a4a", "vegetation": "#8dbb55", "hedge": "#5f8f3c", "building": "#ee7440", "stone": "#e3a857",
     "pontoon": "#b9ab94",
 }
 HULLS = ("#ffffff", "#2f5d8c", "#ffffff", "#c8443c", "#ffffff", "#2c8c8a", "#f2c14e", "#ffffff", "#1f3a5f")
