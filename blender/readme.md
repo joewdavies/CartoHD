@@ -88,7 +88,7 @@ python layout.py conwy
 ```
 
 - Places: `conwy`, `caernarfon`, `cardiff`, `luxembourg`, `bern`, `exeter`, `lyon`, `trier`, `gstaad`,
-  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `itsukushima`, `kiyomizu`, `todaiji`, `naarden`, `carcassonne`, `ronda`, `toledo`.
+  `florence`, `edinburgh`, `mont-saint-michel`, `san-juan`, `manhattan`, `alcatraz`, `himeji`, `takeda`, `tokyo`, `chureito`, `itsukushima`, `kiyomizu`, `todaiji`, `naarden`, `carcassonne`, `ronda`, `toledo`.
   Add your own to `PLACES` in `prep_map.py`.
 - Add a percentage to the Blender command for a quick test: `-- tmp/conwy 35`.
 - Results are in `tmp/<place>`: `poster.png` (with title and scale bar), `map.png`, and `map.blend` to adjust by hand.
@@ -129,6 +129,7 @@ required. The rest is optional:
 | `colours` | other colours for this place, with the same names as `COLOURS` in `prep_map.py` |
 | `steep` | the colour of ground steeper than 45°, such as `"stone"` for ramparts or `"rock"` for cliffs |
 | `blossom` | share of the small trees in parks to draw as cherry trees in flower, from 0 to 1. Invented |
+| `blossom_height` | only trees below this height (m) flower, 9 if not set |
 | `blossom_bank` | most trees within this many metres of water flower too. Invented |
 | `autumn` | share of the trees in autumn colours, from 0 to 1. Invented |
 | `petals` | `True` for fallen blossom that drifts on the water. Invented |
@@ -137,6 +138,7 @@ required. The rest is optional:
 | `cloud_sea` | fills the valleys with cloud: the height of its top, and of the highest puffs. Invented |
 | `ramparts` | ruined castles with a `castle_type` in OSM: draws the steep walls above this ground height in pale blocks. The walls are measured, the blocks invented |
 | `keep` | the keep of Himeji Castle as a 3D model: position, height of its foot, direction |
+| `stairs` | `True` to clear the trees from stairs that have a name in OSM |
 | `torii`, `pagodas` | the great gate of Itsukushima and a five-storied pagoda as 3D models: `(x, y, height of the foot, direction, size)`, and the number of storeys for pagodas. Details are invented |
 | `halls` | the great hall (0), south gate (1) and middle gate (2) of Tōdai-ji as 3D models: `(x, y, height of the foot, direction, kind)`. Simplified from outlines in OSM |
 | `deer`, `visitors` | how many, and the outline of where to scatter them, as a list of groups. Invented, and drawn larger than life |
@@ -175,6 +177,7 @@ The sheep are invented, and drawn about three times life size. For example:
 | `swiss_rasters` | 0.5 m surface and terrain models, lighter for large areas | OpenStreetMap outlines, height | automatic, 1 km tiles |
 | `puerto_rico`, `new_york`, `san_francisco` | [USGS point clouds](https://usgs.entwine.io), no classes for buildings or trees | OpenStreetMap outlines, height | automatic, only the map area |
 | `tokyo` | 0.5 m terrain model and point cloud without classes, 2024. The sheets of the inner Imperial Palace are not published | OpenStreetMap outlines, height | automatic, sheets of 400 x 300 m, 115 MB each |
+| `yamanashi` | 0.5 m terrain model and point cloud without classes, 2024 release. [CC BY 4.0 or ODbL](https://www.geospatial.jp/ckan/dataset/yamanashi-pointcloud-2024) | OpenStreetMap outlines, height | automatic, sheets of 400 x 300 m |
 | `itsukushima`, `kyoto` | no surface model: 1 m terrain of Japan's mapping agency (GSI), and [tree heights estimated from satellite images](https://registry.opendata.aws/dataforgood-fb-forests/) by Meta and WRI. Roofs are modelled on the OpenStreetMap outlines, single trees are invented | OpenStreetMap outlines, estimated tree heights | automatic, only the map area |
 | `hyogo`, `hyogo_takeda` | 0.5 m surface and terrain models, only the sheets around Himeji and Takeda Castle so far | OpenStreetMap outlines, height | automatic, one large zip per model |
 | `spain` | classified point cloud | LiDAR classes | by hand, see below |

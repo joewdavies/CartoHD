@@ -10,6 +10,7 @@ IGN = "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&
 SCOT = "https://srsp-open-data.s3.eu-west-2.amazonaws.com/lidar/phase-5/{}/27700/gridded/{}_50CM_{}_PHASE5.tif"
 AHN = "https://service.pdok.nl/rws/ahn/wcs/v1_0?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&CRS=EPSG:28992&FORMAT=GEOTIFF&COVERAGE={}_05m"
 USGS = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{}/ept.json"
+JAPAN = "https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/"
 SOURCES = {
     "wales": dict(crs=27700, cell=1, cogs={
         "dsm": "https://dmwproductionblob.blob.core.windows.net/cogs/lidar/wales_dsm_32bit_cog.tif",
@@ -53,10 +54,12 @@ SOURCES = {
     "san_francisco": dict(crs=32610, cell=0.5, ept=USGS.format("CA_SanFrancisco_1_B23"), credit="LiDAR 2023: USGS 3D Elevation Program."),
     # text files in zips, one of them for each sheet
     **{name: dict(crs=6673, cell=0.5, credit="LiDAR 2021-2022: Hyogo Prefecture (CC BY 4.0).", cogs={  # one sheet of 4 x 3 km
-        k: f"https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Hyogo/2022/01/LP/{n}/TXT/05/{sheet}/05{sheet.replace('/', '')}.zip"
+        k: f"{JAPAN}Hyogo/2022/01/LP/{n}/TXT/05/{sheet}/05{sheet.replace('/', '')}.zip"
         for k, n in (("dsm", "DSM"), ("dtm", "DEM"))}) for name, sheet in (("hyogo", "OE/28"), ("hyogo_takeda", "MF/51"))},
-    "tokyo": dict(crs=6677, cell=0.5, cogs=dict(dsm=None, dtm=None), tokyo="https://japan-pointcloud.s3.ap-northeast-1.amazonaws.com/Tokyo/2024/01/LP",
+    "tokyo": dict(crs=6677, cell=0.5, cogs=dict(dsm=None, dtm=None), tokyo={k: JAPAN + "Tokyo/2024/01/LP" for k in ("Grid/TIFF", "Original/LAS")},
                   credit="LiDAR 2024: Tokyo Metropolitan Government (CC BY)."),
+    "yamanashi": dict(crs=6676, cell=0.5, cogs=dict(dsm=None, dtm=None), tokyo={"Grid/TIFF": JAPAN + "Yamanashi/2024/03/LP", "Original/LAS": JAPAN + "Yamanashi/2024/01/LP"},
+                      credit="LiDAR: Yamanashi Prefecture (CC BY 4.0)."),
     "itsukushima": dict(crs=6671, cell=0.25, cogs=dict(dsm=None, dtm=None), modelled=True,
                         credit="Terrain: GSI Japan. Tree heights: Meta, WRI (CC BY 4.0)."),
     "kyoto": dict(crs=6674, cell=0.25, cogs=dict(dsm=None, dtm=None), modelled=True,
@@ -182,6 +185,9 @@ PLACES = {
                   clouds=[(40, 560, 150, 0.3, 120), (622, 585, 150, -0.35, 120)],
                   labels=[("Nippon Budokan", 356, 428, 3, "ne"), ("Chidorigafuchi", 268, 24, 3), ("Boat Pier", 137, 139, 2.7, "nw"), ("Tayasu Gate", 305, 505, 2.7, "nw"),
                           ("Kitanomaru Park", 470, 225, 3), ("Ushigafuchi", 520, 455, 2.7)]),
+    "chureito": dict(source="yamanashi", title="Chūreitō Pagoda", subtitle="Fujiyoshida, Japan", bounds=(27080, -55620, 27500, -55230), px=12, contours=5,
+                     blossom=0.65, blossom_height=15, petals=True, cars=True, stairs=True, seal="新倉浅間", pagodas=[(258.7, 332.9, 852, 1.145, 0.72, 5)], **ANIME,
+                     labels=[("Chūreitō Pagoda", 258.7, 332.9, 3, "nw"), ("398 Steps", 215, 218, 2.7, "se")]),
     "itsukushima": dict(source="itsukushima", closeups={"shrine": (370, 210), "torii": (240, 335), "pagoda": (445, 345)}, title="Itsukushima",
                         subtitle="Miyajima, Japan", bounds=(13720, -189220, 14360, -188650), px=8, contours=5, water=1.2, high_tide=1.5, surf=True,
                         blossom=0.3, blossom_bank=22, seal="安芸宮島", torii=[(223, 346, 1.2, 0.824, 1.4)], pagodas=[(463, 335, 17.3, 0.4, 1.1, 5)],

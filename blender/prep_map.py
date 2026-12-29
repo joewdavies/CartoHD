@@ -88,6 +88,7 @@ ROADS = {
     "tertiary": ("secondary", 7), "secondary": ("secondary", 7.5),
     "primary_link": ("primary", 6), "primary": ("primary", 8.5),
     "tertiary_link": ("secondary", 5), "secondary_link": ("secondary", 5.5), "trunk_link": ("primary", 6), "trunk": ("primary", 9),
+    "motorway_link": ("primary", 6), "motorway": ("primary", 10),
 }
 CASING = 0.6  # metres of outline each side of a road
 
@@ -154,7 +155,7 @@ def tokyo_sheet(x, y):
     return chr(65 + row // 100) + chr(65 + col // 100), f"{row // 10 % 10}{col // 10 % 10}", f"{row % 10}{col % 10}"
 
 
-def read_tokyo(url, out, bounds, cell):
+def read_tokyo(url, out, bounds, cell, zone):
     """Writes the terrain from its grids and the surface from the raw points: the highest echo in each cell."""
     paths = [os.path.join(out, n) for n in ("dsm.tif", "dtm.tif")]
     if all(map(os.path.exists, paths)):
@@ -166,11 +167,11 @@ def read_tokyo(url, out, bounds, cell):
 
     def fetch(job):
         kind, (letters, big, small) = job
-        name = f"09{letters}{big}{small}"
+        name = f"{zone}{letters}{big}{small}"
         path = os.path.join(folder, f"{kind.split('/')[-1]}_{name}.zip")
         if not os.path.exists(path):
             print("downloading", kind, name, flush=True)
-            with requests.get(f"{url}/{kind}/09/{letters}/{big}/{name}.zip", stream=True, timeout=60) as r, open(path + ".part", "wb") as f:
+            with requests.get(f"{url[kind]}/{kind}/{zone}/{letters}/{big}/{name}.zip", stream=True, timeout=60) as r, open(path + ".part", "wb") as f:
                 r.raise_for_status()  # the sheets of the inner palace are not published
                 shutil.copyfileobj(r.raw, f)
             os.replace(path + ".part", path)
@@ -853,7 +854,7 @@ def main():
         if "modelled" in source:
             model_surface(out, bounds, cell, source["crs"], place.get("platforms", []), place.get("halls", []))
         if "tokyo" in source:
-            read_tokyo(source["tokyo"], out, bounds, cell)
+            read_tokyo(source["tokyo"], out, bounds, cell, f"{source['crs'] - 6668:02}")
         dsm, dtm = (read_cog(source["cogs"][k], os.path.join(out, k + ".tif"), bounds, cell, source.get("tile", 1000)) for k in ("dsm", "dtm"))
         if (dsm == -9999).any() or (dtm == -9999).any():
             dsm, dtm = fill_gaps(dsm, dtm)
@@ -892,6 +893,13 @@ def main():
         if fine == 1:
             return (rows, cols), m.astype(bool)
         return (rows, cols), m.reshape(shape_[0], fine, shape_[1], fine).mean((1, 3))
+
+    if "modelled" not in source:
+        # a model replaces what the LiDAR saw of a pagoda, and nothing hides the stairs of a sight
+        gone = [Point(bounds[0] + x, bounds[1] + y).buffer(9.5 * size) for x, y, _, _, size, _ in place.get("pagodas", [])]
+        stairs = [g.buffer(2) for t, g in osm if place.get("stairs") and t.get("highway") == "steps" and "name" in t]
+        assert stairs or not place.get("stairs"), "no stairs with a name found"
+        dsm = np.where(burn(gone + stairs, coarse=True), dtm, dsm)
 
     def is_fort(t):  # stone all over. In Europe these tags are also on forts with tiled buildings
         return "ept" in source and (t.get("historic") == "fort" or t.get("castle_type") == "fortress")
@@ -1011,7 +1019,7 @@ def main():
     roads = [(colour, [g if g.area else g.buffer(width / 2) for t, g in on_ground if t.get("highway") == kind])
              for kind, (colour, width) in ROADS.items()]
     all_roads = [g for _, geoms in roads for g in geoms]
-    paths = [g.buffer(0.5) for t, g in on_ground if not g.area and t.get("highway") in ("footway", "path", "steps", "cycleway")]
+    paths = [g.buffer(1.3 if place.get("stairs") and t.get("highway") == "steps" and "name" in t else 0.5) for t, g in on_ground if not g.area and t.get("highway") in ("footway", "path", "steps", "cycleway")]
     rails = [g.buffer(0.8) for t, g in on_ground if t.get("railway") in ("rail", "narrow_gauge")]
 
     # without point classes: tall + not built = vegetation. Then CartoHD's noise filter
@@ -1110,6 +1118,9 @@ def main():
         i, j = distance_transform_edt(~(deck & (height > 2)), return_distances=False, return_indices=True)
         beside = burn([g.buffer(6) for g in decks if g not in stages], coarse=True) & (height > 2) & (np.abs(dsm - dsm[i, j]) < 1.5)
         deck |= beside & ~green & ~burn([g.buffer(1) for g in buildings + stone], coarse=True)
+        lab, _ = label(~deck)
+        holes = (np.bincount(lab.ravel()) * cell**2 < 80)[lab] & ~deck  # lorries that stood on the bridge
+        deck |= holes & (height > 2) & ~green & ~burn([g.buffer(1) for g in buildings + stone], coarse=True)
         m_deck |= (gaussian_filter(upsample(deck, f), PX) > 0.5) & ~vegetation & ~m_building
         top = median_filter(dsm[i, j], 2 * round(2 / cell) + 1)  # without cars, lamps and railings
     # OSM outlines can be 2 or 3 m off. Walls and castles follow the LiDAR, or its walls would stand beside the outline
@@ -1384,7 +1395,7 @@ def main():
     colour[vegetation] = np.clip(colour[vegetation] * (0.72, 0.82, 0.72), 0, 255).astype("uint8")  # dark below the trees
     if "blossom" in place:  # cherry trees: a share of the small trees in parks, invented
         park = burn([g for t, g in osm if (t.get("leisure") in ("park", "garden") or t.get("castle_type") or t.get("landuse") == "religious") and g.area]).ravel()[summits]
-        pink = park & (canopy.ravel()[summits] < (16 if place.get("ramparts") else 9)) & (rng.random(n_trees) < place["blossom"])
+        pink = park & (canopy.ravel()[summits] < place.get("blossom_height", 16 if place.get("ramparts") else 9)) & (rng.random(n_trees) < place["blossom"])
         if place.get("blossom_bank"):  # most of the trees that lean over the water: distance (m)
             pink |= (distance_transform_edt(~water).ravel()[summits] < place["blossom_bank"] * PX) & (rng.random(n_trees) < 0.85)
         leaves[pink] = rgb("blossom") * (1 + 0.6 * light[pink, None])
